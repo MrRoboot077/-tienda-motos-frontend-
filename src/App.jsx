@@ -3,7 +3,7 @@ import { LineChart, Line, XAxis, YAxis, Tooltip, ResponsiveContainer, CartesianG
 import './App.css';
 
 // Cambiá esta IP por la de tu PC cuando quieras probar desde el celular en la misma red WiFi
-const API_URL = 'http://192.168.0.18:3000';
+const API_URL = import.meta.env.VITE_API_URL || 'http://192.168.0.18:3000';
 
 const formatQ = (monto) => `Q${Number(monto || 0).toLocaleString('es-GT')}`;
 
