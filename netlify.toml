@@ -1,6 +1,6 @@
 [build]
   command = "npm run build"
-  publish = "build" # o "dist" si usas Vite
+  publish = "dist"
 
 [[redirects]]
   from = "/*"
