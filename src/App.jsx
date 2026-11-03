@@ -1,11 +1,140 @@
-import { useState, useEffect, Fragment } from 'react';
-import { LineChart, Line, XAxis, YAxis, Tooltip, ResponsiveContainer, CartesianGrid } from 'recharts';
+import { useState, useEffect, useRef, Fragment } from 'react';
+import { createPortal } from 'react-dom';
+import { LineChart, Line, BarChart, Bar, XAxis, YAxis, Tooltip, ResponsiveContainer, CartesianGrid } from 'recharts';
 import './App.css';
 
 // Cambiá esta IP por la de tu PC cuando quieras probar desde el celular en la misma red WiFi
 const API_URL = import.meta.env.VITE_API_URL || 'http://192.168.0.18:3000';
 
-const formatQ = (monto) => `Q${Number(monto || 0).toLocaleString('es-GT')}`;
+// Formato de dinero con siempre 2 decimales: Q20.50, Q1,250.00
+const formatQ = (monto) =>
+  `Q${Number(monto || 0).toLocaleString('es-GT', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
+
+// Fecha de hoy según la hora de la PC (no la del servidor), en formato YYYY-MM-DD
+const hoyLocal = () => {
+  const d = new Date();
+  return new Date(d.getTime() - d.getTimezoneOffset() * 60000).toISOString().slice(0, 10);
+};
+
+// ---- Búsqueda y presentación de productos ----
+// Quita tildes y mayúsculas: "Batería" y "bateria" son lo mismo al buscar
+const normalizarTexto = (t) =>
+  String(t ?? '').normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase().trim().replace(/\s+/g, ' ');
+
+// Cada palabra buscada debe aparecer en el nombre, SKU, marca o código(s) del fabricante, en cualquier orden.
+// También se compara sin guiones ni espacios: "ytx5lbs" encuentra "YTX5L-BS".
+const coincideBusqueda = (p, texto) => {
+  const palabras = normalizarTexto(texto).split(' ').filter(Boolean);
+  if (palabras.length === 0) return true;
+  const paja = normalizarTexto(`${p.nombre} ${p.sku} ${p.marca || ''} ${p.codigo_fabricante || ''}`);
+  const pajaCompacta = paja.replace(/[^a-z0-9]/g, '');
+  return palabras.every((palabra) => {
+    if (paja.includes(palabra)) return true;
+    const compacta = palabra.replace(/[^a-z0-9]/g, '');
+    return compacta.length >= 3 && pajaCompacta.includes(compacta);
+  });
+};
+
+// "Nombre · Marca": la marca distingue productos que se llaman igual
+const nombreConMarca = (p) => (p.marca ? `${p.nombre} · ${p.marca}` : p.nombre);
+
+// Nombre del producto con una segunda línea pequeña: marca · SKU · código
+const NombreProducto = ({ p }) => (
+  <>
+    <div>{p.nombre}</div>
+    <div style={{ fontSize: '0.72rem', color: '#777' }}>
+      {[p.marca, p.sku, p.codigo_fabricante].filter(Boolean).join(' · ')}
+    </div>
+  </>
+);
+
+const DatoDetalle = ({ titulo, children }) => (
+  <div style={{ minWidth: '140px' }}>
+    <div style={{ fontSize: '0.72rem', color: '#777' }}>{titulo}</div>
+    <div style={{ fontSize: '0.9rem', whiteSpace: 'pre-wrap' }}>{children || '—'}</div>
+  </div>
+);
+
+// Datos que salen en el encabezado de las cotizaciones impresas: cámbialos por los de tu tienda
+const DATOS_TIENDA = { nombre: 'Repuestos Motos', telefono: '', direccion: '' };
+
+const ETIQUETA_ESTADO_COT = {
+  vigente: '🟢 Vigente',
+  vencida: '🟠 Vencida',
+  convertida: '✅ Convertida en venta',
+  anulada: '⛔ Anulada',
+};
+
+const VISTAS_COTIZACION = ['cotizaciones', 'nuevaCotizacion', 'detalleCotizacion'];
+
+// Misma regla que el servidor: máximo 20% de descuento, con medio centavo de margen por el redondeo a centavos
+const descuentoExcedido = (precioLista, precioFinal) => Number(precioFinal) + 0.005 + 1e-9 < Number(precioLista) * 0.8;
+
+// '2026-10-31' -> '31/10/2026'
+const fechaCorta = (texto) => (texto ? texto.split('-').reverse().join('/') : '');
+
+// ---- Periodos para los reportes semanal y mensual ----
+// Fecha local (la de la PC, no la del servidor) como texto AAAA-MM-DD
+const aTexto = (f) => `${f.getFullYear()}-${String(f.getMonth() + 1).padStart(2, '0')}-${String(f.getDate()).padStart(2, '0')}`;
+
+// Devuelve [desde, hasta], ambos incluidos. Semana: de lunes a domingo. Mes: del 1 al último día.
+const rangoPeriodo = (tipo, referencia) => {
+  const [a, m, d] = referencia.split('-').map(Number);
+  if (tipo === 'mensual') {
+    return [aTexto(new Date(a, m - 1, 1)), aTexto(new Date(a, m, 0))];
+  }
+  const diasDesdeLunes = (new Date(a, m - 1, d).getDay() + 6) % 7; // lunes = 0 ... domingo = 6
+  return [
+    aTexto(new Date(a, m - 1, d - diasDesdeLunes)),
+    aTexto(new Date(a, m - 1, d - diasDesdeLunes + 6)),
+  ];
+};
+
+// Mueve la fecha de referencia una semana o un mes: pasos = -1 (atrás) o 1 (adelante)
+const moverPeriodo = (tipo, referencia, pasos) => {
+  const [a, m, d] = referencia.split('-').map(Number);
+  return tipo === 'mensual'
+    ? aTexto(new Date(a, m - 1 + pasos, 1))
+    : aTexto(new Date(a, m - 1, d + 7 * pasos));
+};
+
+const etiquetaPeriodo = (tipo, desde, hasta) => {
+  const fecha = (texto) => new Date(`${texto}T00:00:00`);
+  if (tipo === 'mensual') {
+    return fecha(desde).toLocaleDateString('es-GT', { month: 'long', year: 'numeric' });
+  }
+  const corta = { day: 'numeric', month: 'long' };
+  return `${fecha(desde).toLocaleDateString('es-GT', corta)} al ${fecha(hasta).toLocaleDateString('es-GT', { ...corta, year: 'numeric' })}`;
+};
+
+const etiquetaDia = (texto) =>
+  new Date(`${texto}T00:00:00`).toLocaleDateString('es-GT', { weekday: 'short', day: '2-digit', month: 'short' });
+// ---- fin periodos ----
+
+// Tabla sencilla para los reportes: columnas = [{ titulo, valor: (fila) => ... }]
+const TablaReporte = ({ columnas, filas }) =>
+  filas.length === 0 ? (
+    <p style={{ fontSize: '0.85rem', color: '#777' }}>Sin datos en este periodo.</p>
+  ) : (
+    <table className="tabla-productos">
+      <thead>
+        <tr>
+          {columnas.map((c) => (
+            <th key={c.titulo}>{c.titulo}</th>
+          ))}
+        </tr>
+      </thead>
+      <tbody>
+        {filas.map((fila, i) => (
+          <tr key={i}>
+            {columnas.map((c) => (
+              <td key={c.titulo}>{c.valor(fila)}</td>
+            ))}
+          </tr>
+        ))}
+      </tbody>
+    </table>
+  );
 
 // CAMBIO: config central de categorías que manejan medidas técnicas. Agregar una
 // categoría nueva en el futuro (ej. "Cojinetes de dirección") es solo agregar una
@@ -28,6 +157,9 @@ const buscarConfigMedidas = (categoria) => {
   const encontrada = Object.keys(CATEGORIAS_CON_MEDIDAS).find((cat) => cat.toLowerCase() === buscado);
   return encontrada ? { nombre: encontrada, ...CATEGORIAS_CON_MEDIDAS[encontrada] } : null;
 };
+
+// Limpia el nombre de una categoría: sin espacios al inicio/final ni espacios dobles
+const limpiarCategoria = (texto) => String(texto ?? '').trim().replace(/\s+/g, ' ');
 
 // Crea un objeto { campo: '' } vacío a partir de los campos de una config de medidas
 const medidasVacias = (config) =>
@@ -56,6 +188,8 @@ function App() {
     costo: '',
     stock: '',
     stock_minimo: '',
+    codigo_fabricante: '',
+    detalle: '',
   });
   const [errorProducto, setErrorProducto] = useState('');
   // CAMBIO: especificaciones técnicas (por ahora solo rodamientos: diámetro interior, exterior, ancho)
@@ -63,6 +197,14 @@ function App() {
   const [medidasNuevo, setMedidasNuevo] = useState({});
   const [medidasEdicion, setMedidasEdicion] = useState({});
   const [productoEditando, setProductoEditando] = useState(null);
+
+  // Ventas (carrito lateral), buscador del Inventario y detalle de producto
+  const buscadorVentaRef = useRef(null);
+  const [carritoAbierto, setCarritoAbierto] = useState(false); // celular: hoja del carrito abierta
+  const [carritoMinimizado, setCarritoMinimizado] = useState(false); // computadora: carrito reducido a una barra
+  const [busquedaInventario, setBusquedaInventario] = useState('');
+  const [detalleAbierto, setDetalleAbierto] = useState(null);
+  const [detalleExtra, setDetalleExtra] = useState(null);
   const [datosEdicion, setDatosEdicion] = useState({});
   const [vista, setVista] = useState('dashboard');
   const [reporteVentasHoy, setReporteVentasHoy] = useState(null);
@@ -104,8 +246,85 @@ function App() {
   const [datosEdicionUsuario, setDatosEdicionUsuario] = useState({});
   const [passwordsReset, setPasswordsReset] = useState({}); // { [usuarioId]: 'nueva clave escrita' }
 
+  // Compras (facturas de proveedores)
+  const [proveedores, setProveedores] = useState([]);
+  const [nuevoProveedor, setNuevoProveedor] = useState('');
+  const [compraForm, setCompraForm] = useState({ proveedor_id: '', numero_factura: '', fecha: hoyLocal(), notas: '' });
+  const [itemsCompra, setItemsCompra] = useState([]); // [{ producto_id, nombre, cantidad, costo_unitario }]
+  const [busquedaCompra, setBusquedaCompra] = useState('');
+  const [mensajeCompra, setMensajeCompra] = useState('');
+  const [historialCompras, setHistorialCompras] = useState(null);
+
+  // Reporte semanal / mensual
+  const [periodoTipo, setPeriodoTipo] = useState('semanal');
+  const [periodoRef, setPeriodoRef] = useState(hoyLocal()); // cualquier día del periodo que se está viendo
+  const [reportePeriodo, setReportePeriodo] = useState(null);
+  const [cargandoPeriodo, setCargandoPeriodo] = useState(false);
+  const [errorPeriodo, setErrorPeriodo] = useState('');
+  const [descargandoExcel, setDescargandoExcel] = useState(false);
+
+  // Cotizaciones
+  const [cotizaciones, setCotizaciones] = useState(null);
+  const [cotizacionActual, setCotizacionActual] = useState(null);
+  const [filtroEstadoCot, setFiltroEstadoCot] = useState('');
+  const [busquedaCot, setBusquedaCot] = useState('');
+  const [formCot, setFormCot] = useState({ cliente_nombre: '', cliente_telefono: '', vigencia_dias: '8', notas: '' });
+  const [itemsCot, setItemsCot] = useState([]); // [{ producto_id, nombre, sku, cantidad, precio, precio_lista }]
+  const [busquedaProdCot, setBusquedaProdCot] = useState('');
+  const [mensajeCot, setMensajeCot] = useState('');
+  const [metodoPagoCot, setMetodoPagoCot] = useState('efectivo');
+
   // CAMBIO: atajo para no repetir "usuario?.rol === 'admin'" en todo el archivo
   const esAdmin = usuario?.rol === 'admin';
+
+  // Si ya existe una categoría igual (sin importar mayúsculas), usa exactamente esa escritura;
+  // si no, usa el texto limpio. Evita crear "rodamientos" o "Rodamientos " como categorías nuevas.
+  const normalizarCategoria = (texto) => {
+    const limpia = limpiarCategoria(texto);
+    const existente = productos.find((p) => (p.categoria || '').toLowerCase() === limpia.toLowerCase());
+    return existente ? existente.categoria : limpia;
+  };
+
+  // Otros productos que se llaman igual (normalmente de otra marca)
+  const hermanosDe = (p) =>
+    productos.filter((o) => o.id !== p.id && normalizarTexto(o.nombre) === normalizarTexto(p.nombre));
+
+  const avisoHermanos = (p) => {
+    const otros = hermanosDe(p);
+    if (otros.length === 0) return '';
+    const lineas = otros.map((o) => `• ${o.marca || 'Sin marca'} · SKU ${o.sku} · ${formatQ(o.precio)}`);
+    return `\n\nOjo: hay otros productos con el mismo nombre:\n${lineas.join('\n')}`;
+  };
+
+  const textoProducto = (p) =>
+    `${nombreConMarca(p)}\nSKU: ${p.sku}${p.codigo_fabricante ? `\nCódigo: ${p.codigo_fabricante}` : ''}`;
+
+  // Abre o cierra el detalle de un producto en el Inventario (carga sus modelos compatibles y medidas)
+  const abrirDetalle = async (p) => {
+    if (detalleAbierto === p.id) {
+      setDetalleAbierto(null);
+      return;
+    }
+    setDetalleAbierto(p.id);
+    setDetalleExtra({ id: p.id, cargando: true, compat: [], medidas: [] });
+    try {
+      const [rc, rm] = await Promise.all([
+        fetch(`${API_URL}/productos/${p.id}/compatibilidad`),
+        fetch(`${API_URL}/productos/${p.id}/especificaciones`),
+      ]);
+      const compat = await rc.json();
+      const medidas = await rm.json();
+      setDetalleExtra({
+        id: p.id,
+        cargando: false,
+        compat: Array.isArray(compat) ? compat : [],
+        medidas: Array.isArray(medidas) ? medidas : [],
+      });
+    } catch (error) {
+      console.error(error);
+      setDetalleExtra({ id: p.id, cargando: false, compat: [], medidas: [] });
+    }
+  };
 
   const cargarProductos = () => {
     fetch(`${API_URL}/productos`)
@@ -553,6 +772,7 @@ function App() {
         }
         acumulado[fila.pedido_id].items.push({
           producto: fila.producto,
+          marca: fila.marca,
           cantidad: fila.cantidad,
           precio_unitario: fila.precio_unitario,
         });
@@ -601,6 +821,419 @@ function App() {
     }
   };
 
+  // ==================== COMPRAS (facturas de proveedores) ====================
+
+  const cargarProveedores = async () => {
+    try {
+      const res = await fetch(`${API_URL}/proveedores`, {
+        headers: { Authorization: `Bearer ${token}` },
+      });
+      const data = await res.json();
+      if (!res.ok) {
+        manejarErrorAuth(res, data);
+        return;
+      }
+      setProveedores(data);
+    } catch (error) {
+      console.error(error);
+    }
+  };
+
+  const cargarHistorialCompras = async () => {
+    try {
+      const res = await fetch(`${API_URL}/compras`, {
+        headers: { Authorization: `Bearer ${token}` },
+      });
+      const data = await res.json();
+      if (!res.ok) {
+        manejarErrorAuth(res, data);
+        setHistorialCompras(null);
+        return;
+      }
+      setHistorialCompras(data);
+    } catch (error) {
+      console.error(error);
+    }
+  };
+
+  const handleCrearProveedor = async () => {
+    if (!nuevoProveedor.trim()) return;
+
+    try {
+      const res = await fetch(`${API_URL}/proveedores`, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${token}`,
+        },
+        body: JSON.stringify({ nombre: nuevoProveedor.trim() }),
+      });
+      const data = await res.json();
+
+      if (!res.ok) {
+        alert(data.error);
+        if (res.status === 401) handleLogout();
+        return;
+      }
+
+      setNuevoProveedor('');
+      await cargarProveedores();
+      // Dejamos seleccionado el proveedor recién creado
+      setCompraForm((prev) => ({ ...prev, proveedor_id: String(data.id) }));
+    } catch (error) {
+      console.error(error);
+      alert('No se pudo conectar con el servidor');
+    }
+  };
+
+  // Agrega un producto a la factura, con su costo actual ya precargado
+  const agregarItemCompra = (producto) => {
+    setItemsCompra((prev) => {
+      if (prev.some((it) => it.producto_id === producto.id)) return prev;
+      return [
+        ...prev,
+        { producto_id: producto.id, nombre: producto.nombre, marca: producto.marca, cantidad: 1, costo_unitario: producto.costo || '' },
+      ];
+    });
+    setBusquedaCompra('');
+  };
+
+  const cambiarItemCompra = (productoId, campo, valor) => {
+    setItemsCompra((prev) =>
+      prev.map((it) => (it.producto_id === productoId ? { ...it, [campo]: valor } : it))
+    );
+  };
+
+  const quitarItemCompra = (productoId) => {
+    setItemsCompra((prev) => prev.filter((it) => it.producto_id !== productoId));
+  };
+
+  const handleGuardarCompra = async () => {
+    setMensajeCompra('');
+
+    if (itemsCompra.length === 0) {
+      setMensajeCompra('Error: agregá al menos un producto');
+      return;
+    }
+
+    for (const it of itemsCompra) {
+      const cantidad = Number(it.cantidad);
+      if (!Number.isInteger(cantidad) || cantidad <= 0) {
+        setMensajeCompra(`Error: la cantidad de "${it.nombre}" debe ser un número entero mayor a 0`);
+        return;
+      }
+      // El costo de 0 o vacío no se acepta: pisaría el costo real del producto y dañaría los reportes de ganancia
+      if (it.costo_unitario === '' || !(Number(it.costo_unitario) > 0)) {
+        setMensajeCompra(`Error: escribí el costo de "${it.nombre}" (debe ser mayor a 0)`);
+        return;
+      }
+    }
+
+    try {
+      const res = await fetch(`${API_URL}/compras`, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${token}`,
+        },
+        body: JSON.stringify({
+          proveedor_id: compraForm.proveedor_id ? Number(compraForm.proveedor_id) : null,
+          numero_factura: compraForm.numero_factura || null,
+          fecha: compraForm.fecha || null,
+          notas: compraForm.notas || null,
+          items: itemsCompra.map((it) => ({
+            producto_id: it.producto_id,
+            cantidad: Number(it.cantidad),
+            costo_unitario: Number(it.costo_unitario),
+          })),
+        }),
+      });
+
+      const data = await res.json();
+
+      if (!res.ok) {
+        setMensajeCompra(`Error: ${data.error}`);
+        if (res.status === 401) handleLogout();
+        return;
+      }
+
+      setMensajeCompra(`Compra registrada (#${data.compra_id}) por ${formatQ(data.total)}`);
+      setItemsCompra([]);
+      setCompraForm({ proveedor_id: '', numero_factura: '', fecha: hoyLocal(), notas: '' });
+      cargarProductos();
+      cargarHistorialCompras();
+      cargarStockBajo();
+    } catch (error) {
+      console.error(error);
+      setMensajeCompra('No se pudo conectar con el servidor');
+    }
+  };
+
+  const descargarExcelPeriodo = async () => {
+    const [desde, hasta] = rangoPeriodo(periodoTipo, periodoRef);
+    setDescargandoExcel(true);
+
+    try {
+      const res = await fetch(`${API_URL}/reportes/periodo/excel?desde=${desde}&hasta=${hasta}&tipo=${periodoTipo}`, {
+        headers: { Authorization: `Bearer ${token}` },
+      });
+
+      if (!res.ok) {
+        const data = await res.json().catch(() => ({}));
+        alert(data.error || 'No se pudo generar el Excel');
+        if (res.status === 401) handleLogout();
+        return;
+      }
+
+      // El archivo llega como datos binarios: lo convertimos en un enlace temporal y lo "clicamos" para descargarlo
+      const blob = await res.blob();
+      const url = URL.createObjectURL(blob);
+      const enlace = document.createElement('a');
+      enlace.href = url;
+      enlace.download = `reporte_${periodoTipo}_${desde}_a_${hasta}.xlsx`;
+      enlace.click();
+      URL.revokeObjectURL(url);
+    } catch (error) {
+      console.error(error);
+      alert('No se pudo conectar con el servidor');
+    } finally {
+      setDescargandoExcel(false);
+    }
+  };
+
+  // ==================== COTIZACIONES ====================
+
+  const cargarCotizaciones = async () => {
+    try {
+      const res = await fetch(`${API_URL}/cotizaciones`, {
+        headers: { Authorization: `Bearer ${token}` },
+      });
+      const data = await res.json();
+      if (!res.ok) {
+        manejarErrorAuth(res, data);
+        setCotizaciones([]);
+        return;
+      }
+      setCotizaciones(data);
+    } catch (error) {
+      console.error(error);
+    }
+  };
+
+  // Abre una cotización (para verla, imprimirla o convertirla). "mensaje" es un aviso opcional para mostrar arriba.
+  const abrirCotizacion = async (id, mensaje = '') => {
+    try {
+      const res = await fetch(`${API_URL}/cotizaciones/${id}`, {
+        headers: { Authorization: `Bearer ${token}` },
+      });
+      const data = await res.json();
+      if (!res.ok) {
+        alert(data.error);
+        if (res.status === 401) handleLogout();
+        return;
+      }
+      setCotizacionActual(data);
+      setMetodoPagoCot('efectivo');
+      setMensajeCot(mensaje);
+      setVista('detalleCotizacion');
+    } catch (error) {
+      console.error(error);
+      alert('No se pudo conectar con el servidor');
+    }
+  };
+
+  const agregarItemCot = (producto) => {
+    setItemsCot((prev) => {
+      if (prev.some((it) => it.producto_id === producto.id)) return prev;
+      return [
+        ...prev,
+        { producto_id: producto.id, nombre: producto.nombre, marca: producto.marca, sku: producto.sku, cantidad: 1, precio: producto.precio, precio_lista: producto.precio },
+      ];
+    });
+    setBusquedaProdCot('');
+  };
+
+  const cambiarItemCot = (productoId, campo, valor) => {
+    setItemsCot((prev) => prev.map((it) => (it.producto_id === productoId ? { ...it, [campo]: valor } : it)));
+  };
+
+  const quitarItemCot = (productoId) => {
+    setItemsCot((prev) => prev.filter((it) => it.producto_id !== productoId));
+  };
+
+  const handleGuardarCotizacion = async () => {
+    setMensajeCot('');
+
+    if (itemsCot.length === 0) {
+      setMensajeCot('Error: agregá al menos un producto');
+      return;
+    }
+
+    for (const it of itemsCot) {
+      if (!Number.isInteger(Number(it.cantidad)) || Number(it.cantidad) <= 0) {
+        setMensajeCot(`Error: la cantidad de "${it.nombre}" debe ser un número entero mayor a 0`);
+        return;
+      }
+      if (it.precio === '' || !(Number(it.precio) >= 0)) {
+        setMensajeCot(`Error: escribí el precio de "${it.nombre}"`);
+        return;
+      }
+      if (descuentoExcedido(it.precio_lista, it.precio)) {
+        setMensajeCot(`Error: el descuento de "${it.nombre}" supera el 20% permitido`);
+        return;
+      }
+    }
+
+    const vigencia = Number(formCot.vigencia_dias);
+    if (!Number.isInteger(vigencia) || vigencia < 1 || vigencia > 90) {
+      setMensajeCot('Error: la vigencia debe ser un número entero de días entre 1 y 90');
+      return;
+    }
+
+    try {
+      const res = await fetch(`${API_URL}/cotizaciones`, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${token}`,
+        },
+        body: JSON.stringify({
+          cliente_nombre: formCot.cliente_nombre,
+          cliente_telefono: formCot.cliente_telefono,
+          notas: formCot.notas,
+          vigencia_dias: vigencia,
+          items: itemsCot.map((it) => ({
+            producto_id: it.producto_id,
+            cantidad: Number(it.cantidad),
+            precio_unitario: Number(it.precio),
+          })),
+        }),
+      });
+
+      const data = await res.json();
+
+      if (!res.ok) {
+        setMensajeCot(`Error: ${data.error}`);
+        if (res.status === 401) handleLogout();
+        return;
+      }
+
+      setItemsCot([]);
+      setFormCot({ cliente_nombre: '', cliente_telefono: '', vigencia_dias: '8', notas: '' });
+      await cargarCotizaciones();
+      await abrirCotizacion(data.id, `Cotización ${data.numero} guardada por ${formatQ(data.total)}`);
+    } catch (error) {
+      console.error(error);
+      setMensajeCot('No se pudo conectar con el servidor');
+    }
+  };
+
+  // Llama a /cotizaciones/:id/convertir | anular | renovar
+  const postCotizacion = async (id, accion, cuerpo = {}) => {
+    const res = await fetch(`${API_URL}/cotizaciones/${id}/${accion}`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${token}`,
+      },
+      body: JSON.stringify(cuerpo),
+    });
+    return { res, data: await res.json() };
+  };
+
+  const handleConvertirCotizacion = async (c) => {
+    const confirmar = window.confirm(
+      `¿Convertir ${c.numero} en venta por ${formatQ(c.total)}? Se descuenta el stock y se registra la venta.`
+    );
+    if (!confirmar) return;
+
+    try {
+      const { res, data } = await postCotizacion(c.id, 'convertir', { metodo_pago: metodoPagoCot });
+      if (!res.ok) {
+        alert(data.error);
+        if (res.status === 401) handleLogout();
+        return;
+      }
+      await abrirCotizacion(c.id, `Venta registrada (pedido #${data.pedido_id}) a partir de ${c.numero}`);
+      cargarCotizaciones();
+      cargarProductos();
+      if (esAdmin) {
+        cargarVentasHoy();
+        cargarStockBajo();
+      }
+    } catch (error) {
+      console.error(error);
+      alert('No se pudo conectar con el servidor');
+    }
+  };
+
+  const handleAnularCotizacion = async (c) => {
+    const confirmar = window.confirm(`¿Anular la cotización ${c.numero}?`);
+    if (!confirmar) return;
+
+    try {
+      const { res, data } = await postCotizacion(c.id, 'anular');
+      if (!res.ok) {
+        alert(data.error);
+        if (res.status === 401) handleLogout();
+        return;
+      }
+      await abrirCotizacion(c.id, `${c.numero} anulada`);
+      cargarCotizaciones();
+    } catch (error) {
+      console.error(error);
+      alert('No se pudo conectar con el servidor');
+    }
+  };
+
+  const handleRenovarCotizacion = async (c) => {
+    try {
+      const { res, data } = await postCotizacion(c.id, 'renovar', { vigencia_dias: 8 });
+      if (!res.ok) {
+        alert(data.error);
+        if (res.status === 401) handleLogout();
+        return;
+      }
+      await abrirCotizacion(c.id, `${c.numero} renovada: ahora es válida hasta el ${fechaCorta(data.vigencia_hasta)}`);
+      cargarCotizaciones();
+    } catch (error) {
+      console.error(error);
+      alert('No se pudo conectar con el servidor');
+    }
+  };
+
+  const handleAnularCompra = async (c) => {
+    const factura = c.numero_factura ? ` (factura ${c.numero_factura})` : '';
+    const confirmar = window.confirm(`¿Anular la compra #${c.id}${factura}? Se va a restar del inventario lo que sumó.`);
+    if (!confirmar) return;
+
+    try {
+      const res = await fetch(`${API_URL}/compras/${c.id}/anular`, {
+        method: 'POST',
+        headers: { Authorization: `Bearer ${token}` },
+      });
+      const data = await res.json();
+
+      if (!res.ok) {
+        alert(data.error);
+        if (res.status === 401) handleLogout();
+        return;
+      }
+
+      setMensajeCompra(
+        data.costos_sin_restaurar > 0
+          ? `Compra #${c.id} anulada, stock devuelto. El costo de ${data.costos_sin_restaurar} producto(s) no se modificó (otra compra o edición ya lo cambió, o la compra es anterior a esta función): revisalo en Inventario.`
+          : `Compra #${c.id} anulada, stock y costos devueltos`
+      );
+      cargarHistorialCompras();
+      cargarProductos();
+      cargarStockBajo();
+    } catch (error) {
+      console.error(error);
+      alert('No se pudo conectar con el servidor');
+    }
+  };
+
   const cargarVentasSemana = async () => {
     try {
       const res = await fetch(`${API_URL}/reportes/ventas-semana`, {
@@ -613,9 +1246,10 @@ function App() {
         return;
       }
 
-      // Formateamos la fecha para que se lea "24 ago" en vez de "2026-08-24"
+      // El backend manda la fecha como texto "2026-08-24" (ya en hora de Guatemala).
+      // La armamos a medianoche local para que se lea "24 ago" sin que la zona horaria la corra un día.
       const formateado = data.map((d) => ({
-        fecha: new Date(d.fecha).toLocaleDateString('es-GT', { day: '2-digit', month: 'short' }),
+        fecha: new Date(`${d.fecha}T00:00:00`).toLocaleDateString('es-GT', { day: '2-digit', month: 'short' }),
         total: Number(d.total),
       }));
       setVentasSemana(formateado);
@@ -633,6 +1267,43 @@ function App() {
       cargarVentasSemana();
     }
   }, [token, esAdmin]);
+
+  // Carga el reporte semanal/mensual al abrir la pantalla y cada vez que cambia el periodo.
+  // "cancelado" evita que una respuesta lenta del periodo anterior pise a la del periodo actual.
+  useEffect(() => {
+    if (vista !== 'periodo' || !token || !esAdmin) return;
+
+    let cancelado = false;
+    const [desde, hasta] = rangoPeriodo(periodoTipo, periodoRef);
+    setCargandoPeriodo(true);
+    setErrorPeriodo('');
+
+    fetch(`${API_URL}/reportes/periodo?desde=${desde}&hasta=${hasta}`, {
+      headers: { Authorization: `Bearer ${token}` },
+    })
+      .then(async (res) => {
+        const data = await res.json();
+        if (cancelado) return;
+        if (!res.ok) {
+          setErrorPeriodo(data.error || 'No se pudo generar el reporte');
+          setReportePeriodo(null);
+          if (res.status === 401) handleLogout();
+          return;
+        }
+        setReportePeriodo(data);
+      })
+      .catch((error) => {
+        console.error(error);
+        if (!cancelado) setErrorPeriodo('No se pudo conectar con el servidor');
+      })
+      .finally(() => {
+        if (!cancelado) setCargandoPeriodo(false);
+      });
+
+    return () => {
+      cancelado = true;
+    };
+  }, [vista, periodoTipo, periodoRef, token, esAdmin]);
 
   const handleLogin = async (e) => {
     e.preventDefault();
@@ -675,9 +1346,24 @@ function App() {
     setCantidades({ ...cantidades, [productoId]: valor });
   };
 
-  const handleVender = async (productoId) => {
+  // Venta rápida desde el Inventario: pide confirmación para que un clic por error no registre una venta
+  const handleVender = async (producto) => {
     setMensajeVenta('');
-    const cantidad = Number(cantidades[productoId]) || 1;
+    const cantidad = Number(cantidades[producto.id]) || 1;
+
+    if (!Number.isInteger(cantidad) || cantidad <= 0) {
+      alert('La cantidad debe ser un número entero mayor a 0');
+      return;
+    }
+    if (cantidad > producto.stock) {
+      alert(`Solo hay ${producto.stock} en stock de "${producto.nombre}"`);
+      return;
+    }
+
+    const confirmar = window.confirm(
+      `¿Confirmar venta rápida?\n\n${cantidad} × ${textoProducto(producto)}\nPrecio: ${formatQ(producto.precio)} c/u\nTotal: ${formatQ(cantidad * producto.precio)} (efectivo)${avisoHermanos(producto)}`
+    );
+    if (!confirmar) return;
 
     try {
       const res = await fetch(`${API_URL}/ventas`, {
@@ -687,7 +1373,7 @@ function App() {
           Authorization: `Bearer ${token}`,
         },
         body: JSON.stringify({
-          items: [{ producto_id: productoId, cantidad }],
+          items: [{ producto_id: producto.id, cantidad }],
         }),
       });
 
@@ -698,7 +1384,8 @@ function App() {
         return;
       }
 
-      setMensajeVenta(`Venta registrada (pedido #${data.pedido_id})`);
+      setMensajeVenta(`Venta registrada (pedido #${data.pedido_id}): ${cantidad} × ${nombreConMarca(producto)}`);
+      setCantidades({ ...cantidades, [producto.id]: '' });
       cargarProductos();
       if (esAdmin) {
         cargarVentasHoy();
@@ -712,10 +1399,23 @@ function App() {
 
   const agregarAlCarrito = (producto) => {
     const cantidad = Number(cantidades[producto.id]) || 1;
+    const yaEnCarrito = carrito.find((item) => item.producto_id === producto.id)?.cantidad || 0;
 
-    if (cantidad > producto.stock) {
-      alert(`Solo hay ${producto.stock} en stock`);
+    if (cantidad + yaEnCarrito > producto.stock) {
+      alert(
+        yaEnCarrito > 0
+          ? `Solo hay ${producto.stock} en stock (ya llevas ${yaEnCarrito} en el carrito)`
+          : `Solo hay ${producto.stock} en stock`
+      );
       return;
+    }
+
+    // Si hay otros productos con el mismo nombre (otra marca), se confirma cuál se está agregando
+    if (hermanosDe(producto).length > 0) {
+      const seguir = window.confirm(
+        `Vas a agregar al carrito:\n\n${textoProducto(producto)}\nPrecio: ${formatQ(producto.precio)}${avisoHermanos(producto)}\n\n¿Agregar este?`
+      );
+      if (!seguir) return;
     }
 
     setCarrito((prev) => {
@@ -726,11 +1426,26 @@ function App() {
           item.producto_id === producto.id ? { ...item, cantidad: item.cantidad + cantidad } : item
         );
       }
-      // CAMBIO: cada ítem nuevo arranca sin descuento ni precio especial (ambos vacíos = usa el precio normal)
-      return [...prev, { producto_id: producto.id, nombre: producto.nombre, cantidad, precio: producto.precio, descuentoPct: '', precioEspecial: '' }];
+      // Cada ítem nuevo arranca sin descuento ni precio especial (ambos vacíos = usa el precio normal)
+      return [
+        ...prev,
+        {
+          producto_id: producto.id,
+          nombre: producto.nombre,
+          marca: producto.marca,
+          sku: producto.sku,
+          cantidad,
+          precio: producto.precio,
+          descuentoPct: '',
+          precioEspecial: '',
+        },
+      ];
     });
 
     setCantidades({ ...cantidades, [producto.id]: '' });
+    // Listo para buscar el siguiente producto sin tocar el mouse
+    setBusquedaVenta('');
+    buscadorVentaRef.current?.focus();
   };
 
   const quitarDelCarrito = (productoId) => {
@@ -747,12 +1462,13 @@ function App() {
 
   // CAMBIO: calcula el precio final de un ítem del carrito.
   // Precio especial gana si está lleno; si no, se aplica el % de descuento; si no hay ninguno, precio normal.
+  // El descuento se redondea a centavos para que lo que se ve en pantalla sea lo mismo que se guarda.
   const precioFinalItem = (item) => {
     if (item.precioEspecial !== '') {
       return Number(item.precioEspecial) || 0;
     }
     if (item.descuentoPct !== '') {
-      return item.precio * (1 - Number(item.descuentoPct) / 100);
+      return Math.round(item.precio * (1 - Number(item.descuentoPct) / 100) * 100) / 100;
     }
     return item.precio;
   };
@@ -819,6 +1535,7 @@ function App() {
       setClienteVenta({ nombre: '', telefono: '' });
       setMetodoPago('efectivo');
       setEfectivoRecibido('');
+      setCarritoAbierto(false);
       cargarProductos();
       if (esAdmin) {
         cargarVentasHoy();
@@ -858,7 +1575,14 @@ function App() {
 
   const empezarEdicion = async (producto) => {
     setProductoEditando(producto.id);
+    setMedidasEdicion({});
     setDatosEdicion({
+      nombre: producto.nombre || '',
+      sku: producto.sku || '',
+      categoria: producto.categoria || '',
+      marca: producto.marca || '',
+      codigo_fabricante: producto.codigo_fabricante || '',
+      detalle: producto.detalle || '',
       precio: producto.precio,
       costo: producto.costo,
       stock: producto.stock,
@@ -908,6 +1632,11 @@ function App() {
   };
 
   const guardarEdicion = async (productoId) => {
+    if (!String(datosEdicion.nombre || '').trim() || !String(datosEdicion.sku || '').trim() || !limpiarCategoria(datosEdicion.categoria)) {
+      alert('El nombre, el SKU y la categoría no pueden quedar vacíos');
+      return;
+    }
+
     try {
       const res = await fetch(`${API_URL}/productos/${productoId}`, {
         method: 'PATCH',
@@ -916,6 +1645,12 @@ function App() {
           Authorization: `Bearer ${token}`,
         },
         body: JSON.stringify({
+          nombre: datosEdicion.nombre,
+          sku: datosEdicion.sku,
+          categoria: normalizarCategoria(datosEdicion.categoria),
+          marca: datosEdicion.marca,
+          codigo_fabricante: datosEdicion.codigo_fabricante,
+          detalle: datosEdicion.detalle,
           precio: Number(datosEdicion.precio),
           costo: Number(datosEdicion.costo),
           stock: Number(datosEdicion.stock),
@@ -949,8 +1684,7 @@ function App() {
       }
 
       // CAMBIO: genérico - si la categoría del producto tiene medidas configuradas, las guardamos
-      const productoOriginal = productos.find((p) => p.id === productoId);
-      const configOriginal = productoOriginal && buscarConfigMedidas(productoOriginal.categoria);
+      const configOriginal = buscarConfigMedidas(datosEdicion.categoria);
       if (configOriginal) {
         await fetch(`${API_URL}/productos/${productoId}/especificaciones`, {
           method: 'POST',
@@ -1002,6 +1736,7 @@ function App() {
         },
         body: JSON.stringify({
           ...nuevoProducto,
+          categoria: normalizarCategoria(nuevoProducto.categoria),
           precio: Number(nuevoProducto.precio),
           costo: Number(nuevoProducto.costo) || 0,
           stock: Number(nuevoProducto.stock),
@@ -1043,7 +1778,7 @@ function App() {
         });
       }
 
-      setNuevoProducto({ nombre: '', sku: '', categoria: '', marca: '', precio: '', costo: '', stock: '', stock_minimo: '' });
+      setNuevoProducto({ nombre: '', sku: '', categoria: '', marca: '', precio: '', costo: '', stock: '', stock_minimo: '', codigo_fabricante: '', detalle: '' });
       setModelosCompatiblesNuevo([]);
       setMedidasNuevo({});
       cargarProductos();
@@ -1095,20 +1830,52 @@ function App() {
   // (por eso "aceite motul" no encontraba "Aceite de motor Motul7000"). Ahora partimos
   // la búsqueda en palabras sueltas, y cada palabra debe aparecer en alguna parte del
   // nombre o el SKU - sin importar el orden ni qué tan separadas estén entre sí.
-  const productosFiltrados = productos.filter((p) => {
-    const palabras = busquedaVenta.toLowerCase().trim().split(/\s+/).filter(Boolean);
-    const nombreYSku = `${p.nombre} ${p.sku}`.toLowerCase();
-    const coincideTexto = palabras.every((palabra) => nombreYSku.includes(palabra));
-    const coincideCategoria = !categoriaFiltro || p.categoria === categoriaFiltro;
-    return coincideTexto && coincideCategoria;
-  });
+  const productosFiltrados = productos.filter(
+    (p) => coincideBusqueda(p, busquedaVenta) && (!categoriaFiltro || p.categoria === categoriaFiltro)
+  );
 
-  const productosInventario = categoriaFiltro
-    ? productos.filter((p) => p.categoria === categoriaFiltro)
-    : productos;
+  const productosInventario = productos.filter(
+    (p) => coincideBusqueda(p, busquedaInventario) && (!categoriaFiltro || p.categoria === categoriaFiltro)
+  );
 
   // CAMBIO: el total ahora usa precioFinalItem(item) en vez de item.precio fijo, para reflejar descuentos/precio especial
   const totalCarrito = carrito.reduce((acumulado, item) => acumulado + item.cantidad * precioFinalItem(item), 0);
+
+  // Resultados del buscador de la pantalla de compras (máximo 8)
+  const productosParaCompra = busquedaCompra.trim()
+    ? productos.filter((p) => coincideBusqueda(p, busquedaCompra)).slice(0, 8)
+    : [];
+
+  const totalCompra = itemsCompra.reduce(
+    (suma, it) => suma + (Number(it.cantidad) || 0) * (Number(it.costo_unitario) || 0),
+    0
+  );
+
+  // Reporte semanal / mensual
+  const [periodoDesde, periodoHasta] = rangoPeriodo(periodoTipo, periodoRef);
+  const rp = reportePeriodo;
+  const datosGraficoPeriodo = rp
+    ? rp.por_dia.map((d) => ({
+        etiqueta: new Date(`${d.fecha}T00:00:00`).toLocaleDateString(
+          'es-GT',
+          periodoTipo === 'mensual' ? { day: '2-digit' } : { weekday: 'short', day: '2-digit' }
+        ),
+        total: Number(d.total_vendido),
+      }))
+    : [];
+
+  // Cotizaciones
+  const productosParaCot = busquedaProdCot.trim()
+    ? productos.filter((p) => coincideBusqueda(p, busquedaProdCot)).slice(0, 8)
+    : [];
+
+  const totalCot = itemsCot.reduce((suma, it) => suma + (Number(it.cantidad) || 0) * (Number(it.precio) || 0), 0);
+
+  const cotizacionesFiltradas = (cotizaciones || []).filter((c) => {
+    const texto = `${c.numero} ${c.cliente_nombre || ''}`.toLowerCase();
+    const palabras = busquedaCot.toLowerCase().trim().split(/\s+/).filter(Boolean);
+    return (!filtroEstadoCot || c.estado === filtroEstadoCot) && palabras.every((p) => texto.includes(p));
+  });
 
   // CAMBIO: genérico - filtrado progresivo para CUALQUIER categoría con medidas.
   // Cada campo lleno en el filtro reduce la lista; los vacíos no filtran nada.
@@ -1131,6 +1898,12 @@ function App() {
           <button className={vista === 'ventas' ? 'activo' : ''} onClick={() => setVista('ventas')}>
             🛒 Ventas
           </button>
+          <button
+            className={VISTAS_COTIZACION.includes(vista) ? 'activo' : ''}
+            onClick={() => { setVista('cotizaciones'); cargarCotizaciones(); }}
+          >
+            📝 Cotizaciones
+          </button>
           <button className={vista === 'inventario' ? 'activo' : ''} onClick={() => setVista('inventario')}>
             📦 Inventario
           </button>
@@ -1140,9 +1913,24 @@ function App() {
               ➕ Nuevo producto
             </button>
           )}
+          {/* Compras (facturas de proveedores): solo admin */}
+          {esAdmin && (
+            <button
+              className={vista === 'compras' ? 'activo' : ''}
+              onClick={() => { setVista('compras'); cargarProveedores(); cargarHistorialCompras(); }}
+            >
+              📥 Compras
+            </button>
+          )}
           <button className={vista === 'reportes' ? 'activo' : ''} onClick={() => setVista('reportes')}>
             📈 Reportes
           </button>
+          {/* Reporte semanal y mensual con Excel: solo admin */}
+          {esAdmin && (
+            <button className={vista === 'periodo' ? 'activo' : ''} onClick={() => setVista('periodo')}>
+              📅 Semanal y mensual
+            </button>
+          )}
           <button className={vista === 'buscarModelo' ? 'activo' : ''} onClick={() => setVista('buscarModelo')}>
             🏍️ Buscar por modelo
           </button>
@@ -1223,136 +2011,278 @@ function App() {
 
         {vista === 'ventas' && (
           <>
+            {/* El carrito es un panel FLOTANTE fijo a la pantalla (position: fixed) y se dibuja fuera del resto de la
+                página (createPortal a document.body), así que ningún estilo del diseño lo mueve ni lo tapa.
+                La lista de productos deja libre el lado derecho. En celular se vuelve una hoja que sube desde abajo. */}
+            <style>{`
+              .ventas-productos { margin-right: 400px; min-width: 0; }
+              .ventas-layout.sin-carrito .ventas-productos { margin-right: 0; }
+
+              .carrito-flotante {
+                position: fixed; top: 1rem; right: 1rem; bottom: 1rem; width: 372px; z-index: 40;
+                display: flex; flex-direction: column; box-sizing: border-box; padding: 1rem;
+                background: #fff; border: 1px solid #d5d5d5; border-radius: 12px;
+                box-shadow: 0 8px 28px rgba(0, 0, 0, 0.22);
+              }
+              .carrito-flotante.minimizado { display: none; }
+              .carrito-flotante, .carrito-flotante *:not(.btn) { color: #1b1b1b; }
+              .carrito-flotante input { background: #fff; }
+              .carrito-flotante input[type="text"], .carrito-flotante input:not([type]),
+              .carrito-flotante input[type="number"]:not(.cant-input) {
+                box-sizing: border-box; padding: 0.4rem 0.5rem; border: 1px solid #ccc; border-radius: 6px;
+              }
+              .carrito-flotante .campo-ancho { width: 100%; }
+              .carrito-flotante .carrito-lista { flex: 1 1 auto; min-height: 0; overflow-y: auto; margin: 0 -0.25rem; padding: 0 0.25rem; }
+              .carrito-flotante .carrito-item { margin-bottom: 0.7rem; padding-bottom: 0.6rem; border-bottom: 1px solid #eee; }
+              .carrito-flotante .carrito-pie { flex: 0 0 auto; padding-top: 0.6rem; border-top: 1px solid #ddd; }
+              .carrito-flotante .solo-movil, .carrito-barra-movil { display: none; }
+              .carrito-flotante .solo-escritorio { display: inline-block; }
+              .carrito-barra-movil.visible-escritorio { display: block; position: fixed; right: 1rem; bottom: 1rem; width: 300px; z-index: 50; }
+
+              @media (max-width: 900px) {
+                .ventas-productos { margin-right: 0; padding-bottom: 4.5rem; }
+                .carrito-flotante {
+                  top: auto; left: 0; right: 0; bottom: 0; width: auto; max-height: 85vh; z-index: 60;
+                  border-radius: 14px 14px 0 0; transform: translateY(105%); transition: transform 0.2s;
+                }
+                .carrito-flotante.minimizado { display: flex; }
+                .carrito-flotante.abierto { transform: translateY(0); }
+                .carrito-flotante .solo-movil { display: inline-block; }
+                .carrito-flotante .solo-escritorio { display: none; }
+                .carrito-barra-movil, .carrito-barra-movil.visible-escritorio {
+                  display: block; position: fixed; left: 0.75rem; right: 0.75rem; bottom: 0.75rem; width: auto; z-index: 50;
+                }
+              }
+            `}</style>
+
             <div className="top-bar">
               <h2>Ventas</h2>
             </div>
 
-            <div className="form-card" style={{ marginBottom: '1.5rem', maxWidth: '520px' }}>
-              <p style={{ marginTop: 0, marginBottom: '0.6rem', fontWeight: 600 }}>
-                🛒 Carrito ({carrito.length} {carrito.length === 1 ? 'producto' : 'productos'})
-              </p>
-              {carrito.length === 0 ? (
-                <p style={{ fontSize: '0.85rem', color: '#777' }}>Todavía no agregaste ningún producto.</p>
-              ) : (
-                <>
-                  {/* CAMBIO: cada ítem ahora es un bloque con cantidad, % descuento, precio especial y precio final */}
-                  {carrito.map((item) => (
-                    <div key={item.producto_id} style={{ marginBottom: '0.75rem', paddingBottom: '0.6rem', borderBottom: '1px solid #eee' }}>
-                      <div style={{ display: 'flex', alignItems: 'center', gap: '0.5rem', marginBottom: '0.35rem' }}>
-                        <span style={{ flex: 1, fontSize: '0.85rem' }}>{item.nombre}</span>
-                        <input
-                          type="number"
-                          min="1"
-                          className="cant-input"
-                          value={item.cantidad}
-                          onChange={(e) => cambiarCantidadCarrito(item.producto_id, e.target.value)}
-                        />
-                        <span style={{ fontSize: '0.85rem', width: '80px', textAlign: 'right' }}>
-                          {formatQ(item.cantidad * precioFinalItem(item))}
-                        </span>
-                        <button className="btn btn-peligro" onClick={() => quitarDelCarrito(item.producto_id)}>✕</button>
-                      </div>
-                      <div style={{ display: 'flex', alignItems: 'center', gap: '0.5rem', fontSize: '0.78rem', color: '#666' }}>
-                        <span>Precio normal: {formatQ(item.precio)}</span>
-                        <input
-                          type="number"
-                          min="0"
-                          max="20"
-                          placeholder="% desc."
-                          value={item.descuentoPct}
-                          onChange={(e) => handleDescuentoItem(item.producto_id, e.target.value)}
-                          style={{ width: '70px', padding: '0.3rem', fontSize: '0.78rem' }}
-                        />
-                        <span>ó</span>
-                        <input
-                          type="number"
-                          min="0"
-                          placeholder="Precio especial"
-                          value={item.precioEspecial}
-                          onChange={(e) => handlePrecioEspecialItem(item.producto_id, e.target.value)}
-                          style={{ width: '100px', padding: '0.3rem', fontSize: '0.78rem' }}
-                        />
-                      </div>
-                    </div>
-                  ))}
-                  <p style={{ fontWeight: 700, marginTop: '0.75rem', marginBottom: '0.75rem' }}>
-                    Total: {formatQ(totalCarrito)}
-                  </p>
-
-                  <p style={{ fontSize: '0.8rem', color: '#666', marginBottom: '0.4rem' }}>
-                    Método de pago:
-                  </p>
-                  <div style={{ display: 'flex', gap: '1rem', marginBottom: '0.75rem' }}>
-                    <label style={{ display: 'flex', alignItems: 'center', gap: '0.35rem', fontSize: '0.85rem' }}>
-                      <input
-                        type="radio"
-                        name="metodoPago"
-                        checked={metodoPago === 'efectivo'}
-                        onChange={() => setMetodoPago('efectivo')}
-                        style={{ width: 'auto' }}
-                      />
-                      Efectivo
-                    </label>
-                    <label style={{ display: 'flex', alignItems: 'center', gap: '0.35rem', fontSize: '0.85rem' }}>
-                      <input
-                        type="radio"
-                        name="metodoPago"
-                        checked={metodoPago === 'tarjeta'}
-                        onChange={() => setMetodoPago('tarjeta')}
-                        style={{ width: 'auto' }}
-                      />
-                      Tarjeta
-                    </label>
-                  </div>
-
-                  {metodoPago === 'efectivo' && (
-                    <div style={{ marginBottom: '0.75rem' }}>
-                      <input
-                        type="number"
-                        placeholder="Efectivo recibido"
-                        value={efectivoRecibido}
-                        onChange={(e) => setEfectivoRecibido(e.target.value)}
-                        style={{ marginBottom: '0.4rem' }}
-                      />
-                      {efectivoRecibido !== '' && (
-                        Number(efectivoRecibido) >= totalCarrito ? (
-                          <p style={{ color: 'var(--verde-medio)', fontWeight: 600, fontSize: '0.9rem' }}>
-                            Cambio a dar: {formatQ(Number(efectivoRecibido) - totalCarrito)}
-                          </p>
-                        ) : (
-                          <p style={{ color: 'var(--alerta)', fontWeight: 600, fontSize: '0.9rem' }}>
-                            Falta {formatQ(totalCarrito - Number(efectivoRecibido))}
-                          </p>
-                        )
-                      )}
-                    </div>
-                  )}
-
-                  <p style={{ fontSize: '0.8rem', color: '#666', marginBottom: '0.4rem' }}>
-                    Datos del cliente (opcional):
-                  </p>
+            <div className={`ventas-layout${carritoMinimizado ? ' sin-carrito' : ''}`}>
+              <div className="ventas-productos">
+                <div style={{ display: 'flex', gap: '0.6rem', marginBottom: '1rem', flexWrap: 'wrap' }}>
                   <input
-                    placeholder="Nombre del cliente"
-                    value={clienteVenta.nombre}
-                    onChange={(e) => setClienteVenta({ ...clienteVenta, nombre: e.target.value })}
-                    style={{ marginBottom: '0.5rem' }}
+                    ref={buscadorVentaRef}
+                    placeholder="Buscar por nombre, SKU, marca o código..."
+                    value={busquedaVenta}
+                    onChange={(e) => setBusquedaVenta(e.target.value)}
+                    style={{ width: '100%', maxWidth: '400px', padding: '0.55rem 0.8rem', borderRadius: '6px', border: '1px solid #ddd' }}
                   />
-                  <input
-                    placeholder="Teléfono"
-                    value={clienteVenta.telefono}
-                    onChange={(e) => setClienteVenta({ ...clienteVenta, telefono: e.target.value })}
-                    style={{ marginBottom: '0.75rem' }}
-                  />
-
-                  <button className="btn" onClick={confirmarVentaCarrito}>Confirmar venta</button>
-                </>
-              )}
+                  <select
+                    value={categoriaFiltro}
+                    onChange={(e) => setCategoriaFiltro(e.target.value)}
+                    style={{ padding: '0.55rem 0.8rem', borderRadius: '6px', border: '1px solid #ddd' }}
+                  >
+                    <option value="">Todas las categorías</option>
+                    {categorias.map((c) => (
+                      <option key={c} value={c}>{c}</option>
+                    ))}
+                  </select>
+                </div>
+                {mensajeVenta && <p>{mensajeVenta}</p>}
+                <table className="tabla-productos">
+                  <thead>
+                    <tr>
+                      <th>Producto</th>
+                      <th>Precio</th>
+                      <th>Stock</th>
+                      <th>Cantidad</th>
+                      <th></th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {productosFiltrados.map((p) => (
+                      <tr key={p.id} className={p.stock <= p.stock_minimo ? 'stock-bajo' : ''}>
+                        <td><NombreProducto p={p} /></td>
+                        <td>{formatQ(p.precio)}</td>
+                        <td>{p.stock}</td>
+                        <td>
+                          <input
+                            type="number"
+                            min="1"
+                            placeholder="Cant."
+                            className="cant-input"
+                            value={cantidades[p.id] || ''}
+                            onChange={(e) => handleCantidadChange(p.id, e.target.value)}
+                          />
+                        </td>
+                        <td>
+                          <button className="btn" onClick={() => agregarAlCarrito(p)}>Agregar</button>
+                        </td>
+                      </tr>
+                    ))}
+                    {productosFiltrados.length === 0 && (
+                      <tr>
+                        <td colSpan="5">No se encontraron productos con esa búsqueda.</td>
+                      </tr>
+                    )}
+                  </tbody>
+                </table>
+              </div>
             </div>
-            <div style={{ display: 'flex', gap: '0.6rem', marginBottom: '1rem', flexWrap: 'wrap' }}>
+
+            {createPortal(
+              <aside className={`carrito-flotante${carritoAbierto ? ' abierto' : ''}${carritoMinimizado ? ' minimizado' : ''}`}>
+                <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '0.6rem', gap: '0.5rem' }}>
+                  <strong>🛒 Carrito ({carrito.length} {carrito.length === 1 ? 'producto' : 'productos'})</strong>
+                  <button className="btn btn-secundario solo-escritorio" onClick={() => { setCarritoAbierto(false); setCarritoMinimizado(true); }}>▾ Minimizar</button>
+                  <button className="btn btn-secundario solo-movil" onClick={() => setCarritoAbierto(false)}>✕ Cerrar</button>
+                </div>
+
+                {carrito.length === 0 ? (
+                  <p style={{ fontSize: '0.85rem', color: '#777' }}>Todavía no agregaste ningún producto.</p>
+                ) : (
+                  <>
+                    <div className="carrito-lista">
+                      {carrito.map((item) => (
+                        <div key={item.producto_id} className="carrito-item">
+                          <div style={{ display: 'flex', gap: '0.4rem', alignItems: 'flex-start' }}>
+                            <div style={{ flex: 1, fontSize: '0.85rem' }}>
+                              <div>{item.nombre}</div>
+                              <div style={{ fontSize: '0.72rem', color: '#777' }}>
+                                {[item.marca, item.sku].filter(Boolean).join(' · ')}
+                              </div>
+                            </div>
+                            <button className="btn btn-peligro" onClick={() => quitarDelCarrito(item.producto_id)}>✕</button>
+                          </div>
+                          <div style={{ display: 'flex', alignItems: 'center', gap: '0.5rem', margin: '0.3rem 0' }}>
+                            <input
+                              type="number"
+                              min="1"
+                              className="cant-input"
+                              value={item.cantidad}
+                              onChange={(e) => cambiarCantidadCarrito(item.producto_id, e.target.value)}
+                            />
+                            <span style={{ fontSize: '0.78rem', color: '#666' }}>× {formatQ(precioFinalItem(item))}</span>
+                            <span style={{ marginLeft: 'auto', fontWeight: 600, fontSize: '0.9rem' }}>
+                              {formatQ(item.cantidad * precioFinalItem(item))}
+                            </span>
+                          </div>
+                          <div style={{ display: 'flex', alignItems: 'center', flexWrap: 'wrap', gap: '0.4rem', fontSize: '0.75rem', color: '#666' }}>
+                            <span>Normal: {formatQ(item.precio)}</span>
+                            <input
+                              type="number"
+                              min="0"
+                              max="20"
+                              placeholder="% desc."
+                              value={item.descuentoPct}
+                              onChange={(e) => handleDescuentoItem(item.producto_id, e.target.value)}
+                              style={{ width: '70px', padding: '0.3rem', fontSize: '0.78rem' }}
+                            />
+                            <span>ó</span>
+                            <input
+                              type="number"
+                              min="0"
+                              step="0.01"
+                              placeholder="Precio especial"
+                              value={item.precioEspecial}
+                              onChange={(e) => handlePrecioEspecialItem(item.producto_id, e.target.value)}
+                              style={{ width: '100px', padding: '0.3rem', fontSize: '0.78rem' }}
+                            />
+                          </div>
+                        </div>
+                      ))}
+                    </div>
+
+                    <div className="carrito-pie">
+                      <p style={{ fontWeight: 700, fontSize: '1.1rem', margin: '0 0 0.5rem' }}>Total: {formatQ(totalCarrito)}</p>
+
+                      <div style={{ display: 'flex', gap: '1rem', marginBottom: '0.5rem' }}>
+                        <label style={{ display: 'flex', alignItems: 'center', gap: '0.35rem', fontSize: '0.85rem' }}>
+                          <input
+                            type="radio"
+                            name="metodoPago"
+                            checked={metodoPago === 'efectivo'}
+                            onChange={() => setMetodoPago('efectivo')}
+                            style={{ width: 'auto' }}
+                          />
+                          Efectivo
+                        </label>
+                        <label style={{ display: 'flex', alignItems: 'center', gap: '0.35rem', fontSize: '0.85rem' }}>
+                          <input
+                            type="radio"
+                            name="metodoPago"
+                            checked={metodoPago === 'tarjeta'}
+                            onChange={() => setMetodoPago('tarjeta')}
+                            style={{ width: 'auto' }}
+                          />
+                          Tarjeta
+                        </label>
+                      </div>
+
+                      {metodoPago === 'efectivo' && (
+                        <div style={{ marginBottom: '0.5rem' }}>
+                          <input
+                            type="number"
+                            step="0.01"
+                            className="campo-ancho"
+                            placeholder="Efectivo recibido"
+                            value={efectivoRecibido}
+                            onChange={(e) => setEfectivoRecibido(e.target.value)}
+                            style={{ marginBottom: '0.3rem' }}
+                          />
+                          {efectivoRecibido !== '' && (
+                            Number(efectivoRecibido) >= totalCarrito ? (
+                              <p style={{ color: 'var(--verde-medio)', fontWeight: 600, fontSize: '0.9rem', margin: 0 }}>
+                                Cambio a dar: {formatQ(Number(efectivoRecibido) - totalCarrito)}
+                              </p>
+                            ) : (
+                              <p style={{ color: 'var(--alerta)', fontWeight: 600, fontSize: '0.9rem', margin: 0 }}>
+                                Falta {formatQ(totalCarrito - Number(efectivoRecibido))}
+                              </p>
+                            )
+                          )}
+                        </div>
+                      )}
+
+                      <details style={{ marginBottom: '0.6rem' }}>
+                        <summary style={{ fontSize: '0.8rem', color: '#666', cursor: 'pointer' }}>Datos del cliente (opcional)</summary>
+                        <input
+                          className="campo-ancho"
+                          placeholder="Nombre del cliente"
+                          value={clienteVenta.nombre}
+                          onChange={(e) => setClienteVenta({ ...clienteVenta, nombre: e.target.value })}
+                          style={{ margin: '0.4rem 0' }}
+                        />
+                        <input
+                          className="campo-ancho"
+                          placeholder="Teléfono"
+                          value={clienteVenta.telefono}
+                          onChange={(e) => setClienteVenta({ ...clienteVenta, telefono: e.target.value })}
+                        />
+                      </details>
+
+                      <button className="btn" style={{ width: '100%' }} onClick={confirmarVentaCarrito}>Confirmar venta</button>
+                    </div>
+                  </>
+                )}
+              </aside>,
+              document.body
+            )}
+
+            {/* Si está minimizado, la barra SIEMPRE se muestra (así el carrito nunca desaparece). Si no, solo cuando hay productos y la hoja del celular está cerrada. */}
+            {(carritoMinimizado || (!carritoAbierto && carrito.length > 0)) && (
+              <button
+                className={`btn carrito-barra-movil${carritoMinimizado ? ' visible-escritorio' : ''}`}
+                onClick={() => { setCarritoMinimizado(false); setCarritoAbierto(true); }}
+              >
+                🛒 {carrito.length} · {formatQ(totalCarrito)} — Ver carrito
+              </button>
+            )}
+          </>
+        )}
+
+        {vista === 'inventario' && (
+          <>
+            <div className="top-bar">
+              <h2>Inventario</h2>
+            </div>
+            <div style={{ display: 'flex', gap: '0.6rem', marginBottom: '0.75rem', flexWrap: 'wrap' }}>
               <input
-                placeholder="Buscar por nombre o SKU..."
-                value={busquedaVenta}
-                onChange={(e) => setBusquedaVenta(e.target.value)}
+                placeholder="Buscar por nombre, SKU, marca o código..."
+                value={busquedaInventario}
+                onChange={(e) => setBusquedaInventario(e.target.value)}
                 style={{ width: '100%', maxWidth: '400px', padding: '0.55rem 0.8rem', borderRadius: '6px', border: '1px solid #ddd' }}
               />
               <select
@@ -1366,64 +2296,9 @@ function App() {
                 ))}
               </select>
             </div>
-            {mensajeVenta && <p>{mensajeVenta}</p>}
-            <table className="tabla-productos">
-              <thead>
-                <tr>
-                  <th>Producto</th>
-                  <th>Precio</th>
-                  <th>Stock</th>
-                  <th>Cantidad</th>
-                  <th></th>
-                </tr>
-              </thead>
-              <tbody>
-                {productosFiltrados.map((p) => (
-                  <tr key={p.id} className={p.stock <= p.stock_minimo ? 'stock-bajo' : ''}>
-                    <td>{p.nombre}</td>
-                    <td>{formatQ(p.precio)}</td>
-                    <td>{p.stock}</td>
-                    <td>
-                      <input
-                        type="number"
-                        min="1"
-                        placeholder="Cant."
-                        className="cant-input"
-                        value={cantidades[p.id] || ''}
-                        onChange={(e) => handleCantidadChange(p.id, e.target.value)}
-                      />
-                    </td>
-                    <td>
-                      <button className="btn" onClick={() => agregarAlCarrito(p)}>Agregar</button>
-                    </td>
-                  </tr>
-                ))}
-                {productosFiltrados.length === 0 && (
-                  <tr>
-                    <td colSpan="5">No se encontraron productos con esa búsqueda.</td>
-                  </tr>
-                )}
-              </tbody>
-            </table>
-
-          </>
-        )}
-
-        {vista === 'inventario' && (
-          <>
-            <div className="top-bar">
-              <h2>Inventario</h2>
-            </div>
-            <select
-              value={categoriaFiltro}
-              onChange={(e) => setCategoriaFiltro(e.target.value)}
-              style={{ padding: '0.55rem 0.8rem', borderRadius: '6px', border: '1px solid #ddd', marginBottom: '1rem' }}
-            >
-              <option value="">Todas las categorías</option>
-              {categorias.map((c) => (
-                <option key={c} value={c}>{c}</option>
-              ))}
-            </select>
+            <p style={{ fontSize: '0.8rem', color: '#777', margin: '0 0 0.6rem' }}>
+              Mostrando {productosInventario.length} de {productos.length} productos
+            </p>
             {mensajeVenta && <p>{mensajeVenta}</p>}
             <table className="tabla-productos">
               <thead>
@@ -1447,10 +2322,11 @@ function App() {
                     <tr className={p.stock <= p.stock_minimo ? 'stock-bajo' : ''}>
                       {productoEditando === p.id ? (
                         <>
-                          <td>{p.nombre}</td>
+                          <td><NombreProducto p={p} /></td>
                           <td>
                             <input
                               type="number"
+                              step="0.01"
                               value={datosEdicion.precio}
                               onChange={(e) => handleCampoEdicion('precio', e.target.value)}
                               style={{ width: '80px' }}
@@ -1461,6 +2337,7 @@ function App() {
                               <td>
                                 <input
                                   type="number"
+                                  step="0.01"
                                   value={datosEdicion.costo}
                                   onChange={(e) => handleCampoEdicion('costo', e.target.value)}
                                   style={{ width: '80px' }}
@@ -1493,7 +2370,7 @@ function App() {
                         </>
                       ) : (
                         <>
-                          <td>{p.nombre}</td>
+                          <td><NombreProducto p={p} /></td>
                           <td>{formatQ(p.precio)}</td>
                           {esAdmin && (
                             <>
@@ -1516,7 +2393,10 @@ function App() {
                                 value={cantidades[p.id] || ''}
                                 onChange={(e) => handleCantidadChange(p.id, e.target.value)}
                               />
-                              <button className="btn" onClick={() => handleVender(p.id)}>Vender</button>
+                              <button className="btn" onClick={() => handleVender(p)}>Vender</button>
+                              <button className="btn btn-secundario" onClick={() => abrirDetalle(p)}>
+                                {detalleAbierto === p.id ? 'Ocultar' : 'Detalle'}
+                              </button>
                               {/* CAMBIO: editar y eliminar producto, solo admin */}
                               {esAdmin && (
                                 <>
@@ -1529,21 +2409,129 @@ function App() {
                         </>
                       )}
                     </tr>
+
+                    {/* Detalle del producto (botón Detalle) */}
+                    {detalleAbierto === p.id && productoEditando !== p.id && (
+                      <tr>
+                        <td colSpan="6" style={{ background: '#fafafa', padding: '0.75rem 0.9rem', color: '#1b1b1b' }}>
+                          <div style={{ display: 'flex', flexWrap: 'wrap', gap: '1rem 1.5rem' }}>
+                            <DatoDetalle titulo="SKU">{p.sku}</DatoDetalle>
+                            <DatoDetalle titulo="Marca">{p.marca}</DatoDetalle>
+                            <DatoDetalle titulo="Categoría">{p.categoria}</DatoDetalle>
+                            <DatoDetalle titulo="Código(s) del fabricante">{p.codigo_fabricante}</DatoDetalle>
+                            <DatoDetalle titulo="Precio">{formatQ(p.precio)}</DatoDetalle>
+                            <DatoDetalle titulo="Stock (mínimo)">{`${p.stock} (${p.stock_minimo})`}</DatoDetalle>
+                            {esAdmin && (
+                              <DatoDetalle titulo="Costo">
+                                {p.costo > 0
+                                  ? `${formatQ(p.costo)} · margen ${formatQ(p.precio - p.costo)} (${(((p.precio - p.costo) / p.costo) * 100).toFixed(0)}%)`
+                                  : formatQ(p.costo)}
+                              </DatoDetalle>
+                            )}
+                          </div>
+                          <div style={{ marginTop: '0.75rem' }}>
+                            <DatoDetalle titulo="Información adicional">{p.detalle}</DatoDetalle>
+                          </div>
+                          {detalleExtra && detalleExtra.id === p.id && (
+                            <div style={{ marginTop: '0.75rem', display: 'flex', flexWrap: 'wrap', gap: '1rem 1.5rem' }}>
+                              {detalleExtra.cargando ? (
+                                <span style={{ fontSize: '0.85rem', color: '#777' }}>Cargando medidas y modelos...</span>
+                              ) : (
+                                <>
+                                  {detalleExtra.medidas.length > 0 && (
+                                    <DatoDetalle titulo="Medidas (mm)">
+                                      {detalleExtra.medidas
+                                        .map((m) => `${buscarConfigMedidas(p.categoria)?.etiquetas[m.atributo] || m.atributo}: ${m.valor}`)
+                                        .join(' · ')}
+                                    </DatoDetalle>
+                                  )}
+                                  <DatoDetalle titulo="Compatible con">
+                                    {detalleExtra.compat.map((m) => `${m.marca} ${m.modelo}`).join(', ')}
+                                  </DatoDetalle>
+                                </>
+                              )}
+                            </div>
+                          )}
+                          {hermanosDe(p).length > 0 && (
+                            <div style={{ marginTop: '0.75rem' }}>
+                              <DatoDetalle titulo="Otros productos con este nombre">
+                                {hermanosDe(p)
+                                  .map((o) => `${o.marca || 'Sin marca'} · SKU ${o.sku} · ${formatQ(o.precio)} · stock ${o.stock}`)
+                                  .join('\n')}
+                              </DatoDetalle>
+                            </div>
+                          )}
+                        </td>
+                      </tr>
+                    )}
+
+                    {/* Edición completa del producto */}
                     {productoEditando === p.id && (
                       <tr>
-                        <td colSpan="6" style={{ background: '#fafafa', padding: '0.75rem 0.9rem' }}>
-                          {/* CAMBIO: genérico - medidas según la categoría de esta fila, si tiene config */}
-                          {buscarConfigMedidas(p.categoria) && (
+                        <td colSpan="6" style={{ background: '#fafafa', padding: '0.75rem 0.9rem', color: '#1b1b1b' }}>
+                          {esAdmin && (
+                            <div style={{ display: 'flex', gap: '0.5rem', flexWrap: 'wrap', marginBottom: '0.75rem' }}>
+                              <input
+                                placeholder="Nombre"
+                                value={datosEdicion.nombre ?? ''}
+                                onChange={(e) => handleCampoEdicion('nombre', e.target.value)}
+                                style={{ width: '230px' }}
+                              />
+                              <input
+                                placeholder="SKU"
+                                value={datosEdicion.sku ?? ''}
+                                onChange={(e) => handleCampoEdicion('sku', e.target.value)}
+                                style={{ width: '140px' }}
+                              />
+                              <input
+                                placeholder="Marca"
+                                value={datosEdicion.marca ?? ''}
+                                onChange={(e) => handleCampoEdicion('marca', e.target.value)}
+                                style={{ width: '140px' }}
+                              />
+                              <input
+                                list="lista-categorias-edicion"
+                                placeholder="Categoría"
+                                value={datosEdicion.categoria ?? ''}
+                                onChange={(e) => handleCampoEdicion('categoria', e.target.value)}
+                                onBlur={() => {
+                                  const limpia = normalizarCategoria(datosEdicion.categoria);
+                                  if (limpia !== datosEdicion.categoria) handleCampoEdicion('categoria', limpia);
+                                }}
+                                style={{ width: '160px' }}
+                              />
+                              <datalist id="lista-categorias-edicion">
+                                {categorias.map((c) => (
+                                  <option key={c} value={c} />
+                                ))}
+                              </datalist>
+                              <input
+                                placeholder="Código(s) del fabricante"
+                                value={datosEdicion.codigo_fabricante ?? ''}
+                                onChange={(e) => handleCampoEdicion('codigo_fabricante', e.target.value)}
+                                style={{ width: '230px' }}
+                              />
+                              <textarea
+                                placeholder="Información adicional"
+                                value={datosEdicion.detalle ?? ''}
+                                onChange={(e) => handleCampoEdicion('detalle', e.target.value)}
+                                rows={2}
+                                style={{ width: '100%', boxSizing: 'border-box', padding: '0.5rem', color: '#1b1b1b', background: '#fff', border: '1px solid #ddd', borderRadius: '6px', fontFamily: 'inherit' }}
+                              />
+                            </div>
+                          )}
+                          {/* CAMBIO: genérico - medidas según la categoría (la nueva, si se está cambiando), si tiene config */}
+                          {buscarConfigMedidas(datosEdicion.categoria) && (
                             <div style={{ marginBottom: '0.75rem' }}>
                               <p style={{ margin: '0 0 0.3rem', fontSize: '0.8rem', color: '#555' }}>
                                 Medidas (mm):
                               </p>
                               <div style={{ display: 'flex', gap: '0.5rem', flexWrap: 'wrap' }}>
-                                {buscarConfigMedidas(p.categoria).campos.map((campo) => (
+                                {buscarConfigMedidas(datosEdicion.categoria).campos.map((campo) => (
                                   <input
                                     key={campo}
                                     type="number"
-                                    placeholder={buscarConfigMedidas(p.categoria).etiquetas[campo]}
+                                    placeholder={buscarConfigMedidas(datosEdicion.categoria).etiquetas[campo]}
                                     value={medidasEdicion[campo] || ''}
                                     onChange={(e) => setMedidasEdicion({ ...medidasEdicion, [campo]: e.target.value })}
                                     style={{ width: '110px' }}
@@ -1573,6 +2561,11 @@ function App() {
                     )}
                   </Fragment>
                 ))}
+                {productosInventario.length === 0 && (
+                  <tr>
+                    <td colSpan="6">No se encontraron productos con esa búsqueda.</td>
+                  </tr>
+                )}
               </tbody>
             </table>
           </>
@@ -1595,23 +2588,40 @@ function App() {
                 onChange={(e) => handleCampoProducto('sku', e.target.value)}
               />
               <input
-                placeholder="Categoría"
+                list="lista-categorias"
+                placeholder="Categoría (elegí una existente o escribí una nueva)"
                 value={nuevoProducto.categoria}
                 onChange={(e) => handleCampoProducto('categoria', e.target.value)}
+                onBlur={() => {
+                  const limpia = normalizarCategoria(nuevoProducto.categoria);
+                  if (limpia !== nuevoProducto.categoria) setNuevoProducto({ ...nuevoProducto, categoria: limpia });
+                }}
               />
+              <datalist id="lista-categorias">
+                {categorias.map((c) => (
+                  <option key={c} value={c} />
+                ))}
+              </datalist>
               <input
                 placeholder="Marca"
                 value={nuevoProducto.marca}
                 onChange={(e) => handleCampoProducto('marca', e.target.value)}
               />
               <input
+                placeholder="Código(s) del fabricante (opcional, separados por coma)"
+                value={nuevoProducto.codigo_fabricante}
+                onChange={(e) => handleCampoProducto('codigo_fabricante', e.target.value)}
+              />
+              <input
                 type="number"
+                step="0.01"
                 placeholder="Precio (venta)"
                 value={nuevoProducto.precio}
                 onChange={(e) => handleCampoProducto('precio', e.target.value)}
               />
               <input
                 type="number"
+                step="0.01"
                 placeholder="Costo (lo que te cuesta a vos)"
                 value={nuevoProducto.costo}
                 onChange={(e) => handleCampoProducto('costo', e.target.value)}
@@ -1627,6 +2637,13 @@ function App() {
                 placeholder="Stock mínimo"
                 value={nuevoProducto.stock_minimo}
                 onChange={(e) => handleCampoProducto('stock_minimo', e.target.value)}
+              />
+              <textarea
+                placeholder="Información adicional (opcional)"
+                value={nuevoProducto.detalle}
+                onChange={(e) => handleCampoProducto('detalle', e.target.value)}
+                rows={3}
+                style={{ width: '100%', boxSizing: 'border-box', marginBottom: '0.6rem', padding: '0.5rem', color: '#1b1b1b', background: '#fff', border: '1px solid #ddd', borderRadius: '6px', fontFamily: 'inherit' }}
               />
 
               {/* CAMBIO: genérico - campos de medidas según la categoría escrita, si tiene config */}
@@ -1712,7 +2729,7 @@ function App() {
                     <tbody>
                       {reporteMasVendidos.map((p) => (
                         <tr key={p.id}>
-                          <td>{p.nombre}</td>
+                          <td>{nombreConMarca(p)}</td>
                           <td>{p.unidades_vendidas}</td>
                           <td>{formatQ(p.total_generado)}</td>
                         </tr>
@@ -1792,7 +2809,7 @@ function App() {
                             <tr key={i}>
                               <td>{new Date(linea.creado_en).toLocaleTimeString('es-GT', { hour: '2-digit', minute: '2-digit' })}</td>
                               <td>{linea.vendedor || '—'}</td>
-                              <td>{linea.producto}</td>
+                              <td>{linea.producto}{linea.marca ? ` · ${linea.marca}` : ''}</td>
                               <td>{linea.cantidad}</td>
                               <td>{formatQ(linea.precio_unitario)}</td>
                               <td>{formatQ(linea.costo_unitario)}</td>
@@ -1807,6 +2824,475 @@ function App() {
                     </>
                   )
                 )}
+              </div>
+            )}
+          </>
+        )}
+
+        {/* ==================== COTIZACIONES ==================== */}
+
+        {vista === 'cotizaciones' && (
+          <>
+            <div className="top-bar">
+              <h2>Cotizaciones</h2>
+            </div>
+
+            <div style={{ display: 'flex', gap: '0.5rem', flexWrap: 'wrap', alignItems: 'center', marginBottom: '1rem' }}>
+              <button className="btn" onClick={() => { setMensajeCot(''); setVista('nuevaCotizacion'); }}>
+                ➕ Nueva cotización
+              </button>
+              <input
+                placeholder="Buscar por cliente o número (COT-0001)..."
+                value={busquedaCot}
+                onChange={(e) => setBusquedaCot(e.target.value)}
+                style={{ width: '100%', maxWidth: '340px', padding: '0.55rem 0.8rem', borderRadius: '6px', border: '1px solid #ddd' }}
+              />
+              <select
+                value={filtroEstadoCot}
+                onChange={(e) => setFiltroEstadoCot(e.target.value)}
+                style={{ padding: '0.55rem 0.8rem', borderRadius: '6px', border: '1px solid #ddd' }}
+              >
+                <option value="">Todos los estados</option>
+                <option value="vigente">Vigentes</option>
+                <option value="vencida">Vencidas</option>
+                <option value="convertida">Convertidas en venta</option>
+                <option value="anulada">Anuladas</option>
+              </select>
+            </div>
+
+            {mensajeCot && <p>{mensajeCot}</p>}
+
+            {cotizaciones === null ? (
+              <p>Cargando...</p>
+            ) : cotizacionesFiltradas.length === 0 ? (
+              <p>No hay cotizaciones para mostrar.</p>
+            ) : (
+              <table className="tabla-productos">
+                <thead>
+                  <tr>
+                    <th>N°</th>
+                    <th>Cliente</th>
+                    <th>Fecha</th>
+                    <th>Válida hasta</th>
+                    <th>Total</th>
+                    {esAdmin && <th>Vendedor</th>}
+                    <th>Estado</th>
+                    <th></th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {cotizacionesFiltradas.map((c) => (
+                    <tr key={c.id} style={{ opacity: c.estado === 'anulada' ? 0.55 : 1 }}>
+                      <td>{c.numero}</td>
+                      <td>{c.cliente_nombre || '—'}</td>
+                      <td>{fechaCorta(c.fecha)}</td>
+                      <td>{fechaCorta(c.vigencia_hasta)}</td>
+                      <td>{formatQ(c.total)}</td>
+                      {esAdmin && <td>{c.vendedor}</td>}
+                      <td>{ETIQUETA_ESTADO_COT[c.estado] || c.estado}</td>
+                      <td>
+                        <button className="btn btn-secundario" onClick={() => abrirCotizacion(c.id)}>Ver</button>
+                      </td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            )}
+          </>
+        )}
+
+        {vista === 'nuevaCotizacion' && (
+          <>
+            <div className="top-bar">
+              <h2>Nueva cotización</h2>
+            </div>
+
+            <div className="form-card" style={{ maxWidth: '760px' }}>
+              <input
+                placeholder="Nombre del cliente (opcional)"
+                value={formCot.cliente_nombre}
+                onChange={(e) => setFormCot({ ...formCot, cliente_nombre: e.target.value })}
+              />
+              <input
+                placeholder="Teléfono (opcional)"
+                value={formCot.cliente_telefono}
+                onChange={(e) => setFormCot({ ...formCot, cliente_telefono: e.target.value })}
+              />
+              <p style={{ margin: '0 0 0.2rem', fontSize: '0.8rem', color: '#555' }}>Vigencia (días):</p>
+              <input
+                type="number"
+                min="1"
+                max="90"
+                value={formCot.vigencia_dias}
+                onChange={(e) => setFormCot({ ...formCot, vigencia_dias: e.target.value })}
+              />
+              <input
+                placeholder="Notas (opcional)"
+                value={formCot.notas}
+                onChange={(e) => setFormCot({ ...formCot, notas: e.target.value })}
+              />
+
+              <p style={{ marginBottom: '0.4rem', fontSize: '0.85rem', color: '#555' }}>Agregar productos:</p>
+              <input
+                placeholder="Buscar por nombre, SKU, marca o código..."
+                value={busquedaProdCot}
+                onChange={(e) => setBusquedaProdCot(e.target.value)}
+              />
+              {productosParaCot.map((p) => (
+                <div
+                  key={p.id}
+                  style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', padding: '0.35rem 0', borderBottom: '1px solid #eee', fontSize: '0.85rem' }}
+                >
+                  <span>{nombreConMarca(p)} · {p.sku} · {formatQ(p.precio)} · stock {p.stock}</span>
+                  <button className="btn" onClick={() => agregarItemCot(p)}>Agregar</button>
+                </div>
+              ))}
+              {busquedaProdCot.trim() && productosParaCot.length === 0 && (
+                <p style={{ fontSize: '0.85rem', color: '#777' }}>No hay productos con esa búsqueda.</p>
+              )}
+
+              {itemsCot.length > 0 && (
+                <table className="tabla-productos" style={{ marginTop: '0.75rem' }}>
+                  <thead>
+                    <tr>
+                      <th>Producto</th>
+                      <th>Cantidad</th>
+                      <th>Precio unit.</th>
+                      <th>Subtotal</th>
+                      <th></th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {itemsCot.map((it) => (
+                      <tr key={it.producto_id}>
+                        <td>
+                          <div>{it.nombre}</div>
+                          {it.marca && <div style={{ fontSize: '0.72rem', color: '#777' }}>{it.marca}</div>}
+                        </td>
+                        <td>
+                          <input
+                            type="number"
+                            min="1"
+                            step="1"
+                            className="cant-input"
+                            value={it.cantidad}
+                            onChange={(e) => cambiarItemCot(it.producto_id, 'cantidad', e.target.value)}
+                          />
+                        </td>
+                        <td>
+                          <input
+                            type="number"
+                            min="0"
+                            step="0.01"
+                            value={it.precio}
+                            onChange={(e) => cambiarItemCot(it.producto_id, 'precio', e.target.value)}
+                            style={{ width: '90px', color: '#1b1b1b', background: '#fff' }}
+                          />
+                          <div style={{ fontSize: '0.72rem', color: descuentoExcedido(it.precio_lista, it.precio) ? 'var(--alerta)' : '#777' }}>
+                            {descuentoExcedido(it.precio_lista, it.precio) ? 'Máximo 20% de descuento' : `Lista: ${formatQ(it.precio_lista)}`}
+                          </div>
+                        </td>
+                        <td>{formatQ((Number(it.cantidad) || 0) * (Number(it.precio) || 0))}</td>
+                        <td>
+                          <button className="btn btn-peligro" onClick={() => quitarItemCot(it.producto_id)}>✕</button>
+                        </td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              )}
+
+              <p style={{ fontWeight: 700, marginTop: '0.75rem' }}>Total: {formatQ(totalCot)}</p>
+              <div style={{ display: 'flex', gap: '0.5rem' }}>
+                <button className="btn" onClick={handleGuardarCotizacion}>Guardar cotización</button>
+                <button
+                  className="btn btn-secundario"
+                  onClick={() => { setMensajeCot(''); setVista('cotizaciones'); cargarCotizaciones(); }}
+                >
+                  Cancelar
+                </button>
+              </div>
+              {mensajeCot && <p style={{ marginTop: '0.6rem' }}>{mensajeCot}</p>}
+            </div>
+          </>
+        )}
+
+        {vista === 'detalleCotizacion' && cotizacionActual && (
+          <>
+            {/* Al imprimir se oculta el menú y los botones: solo sale la hoja de la cotización */}
+            <style>{`
+              .hoja-cotizacion, .hoja-cotizacion * { color: #1b1b1b; }
+              .hoja-cotizacion th, .hoja-cotizacion td { background: transparent !important; }
+              @media print {
+                .sidebar, .no-imprimir { display: none !important; }
+                .app-shell { display: block !important; background: #fff !important; }
+                .main-content { margin: 0 !important; padding: 0 !important; width: 100% !important; max-width: none !important; background: #fff !important; }
+                .hoja-cotizacion { border: none !important; box-shadow: none !important; max-width: none !important; }
+              }
+            `}</style>
+
+            <div className="top-bar no-imprimir">
+              <h2>Cotización {cotizacionActual.numero}</h2>
+            </div>
+
+            <div className="no-imprimir" style={{ display: 'flex', gap: '0.5rem', flexWrap: 'wrap', alignItems: 'center', marginBottom: '0.75rem' }}>
+              <button className="btn btn-secundario" onClick={() => { setVista('cotizaciones'); cargarCotizaciones(); }}>
+                ◀ Volver
+              </button>
+              <button className="btn" onClick={() => window.print()}>🖨 Imprimir / guardar PDF</button>
+              {cotizacionActual.estado === 'vigente' && (
+                <>
+                  <select
+                    value={metodoPagoCot}
+                    onChange={(e) => setMetodoPagoCot(e.target.value)}
+                    style={{ padding: '0.45rem 0.6rem', borderRadius: '6px', border: '1px solid #ddd' }}
+                  >
+                    <option value="efectivo">Efectivo</option>
+                    <option value="tarjeta">Tarjeta</option>
+                  </select>
+                  <button className="btn" onClick={() => handleConvertirCotizacion(cotizacionActual)}>
+                    ✅ Convertir en venta
+                  </button>
+                </>
+              )}
+              {cotizacionActual.estado === 'vencida' && (
+                <button className="btn" onClick={() => handleRenovarCotizacion(cotizacionActual)}>🔄 Renovar 8 días</button>
+              )}
+              {(cotizacionActual.estado === 'vigente' || cotizacionActual.estado === 'vencida') && (
+                <button className="btn btn-peligro" onClick={() => handleAnularCotizacion(cotizacionActual)}>⛔ Anular</button>
+              )}
+            </div>
+
+            {mensajeCot && <p className="no-imprimir">{mensajeCot}</p>}
+            {cotizacionActual.estado === 'convertida' && (
+              <p className="no-imprimir">Esta cotización se convirtió en la venta #{cotizacionActual.pedido_id}.</p>
+            )}
+
+            <div
+              className="hoja-cotizacion"
+              style={{ background: '#fff', maxWidth: '800px', padding: '1.5rem', border: '1px solid #ddd', borderRadius: '8px' }}
+            >
+              <div style={{ display: 'flex', justifyContent: 'space-between', gap: '1rem', flexWrap: 'wrap', borderBottom: '2px solid #2D6A4F', paddingBottom: '0.75rem', marginBottom: '1rem' }}>
+                <div>
+                  <div style={{ fontSize: '1.4rem', fontWeight: 700 }}>{DATOS_TIENDA.nombre}</div>
+                  {DATOS_TIENDA.telefono && <div style={{ fontSize: '0.85rem' }}>Tel. {DATOS_TIENDA.telefono}</div>}
+                  {DATOS_TIENDA.direccion && <div style={{ fontSize: '0.85rem' }}>{DATOS_TIENDA.direccion}</div>}
+                </div>
+                <div style={{ textAlign: 'right' }}>
+                  <div style={{ fontSize: '1.1rem', fontWeight: 700 }}>COTIZACIÓN</div>
+                  <div style={{ fontWeight: 600 }}>{cotizacionActual.numero}</div>
+                  <div style={{ fontSize: '0.85rem' }}>Fecha: {fechaCorta(cotizacionActual.fecha)}</div>
+                  <div style={{ fontSize: '0.85rem' }}>Válida hasta: {fechaCorta(cotizacionActual.vigencia_hasta)}</div>
+                  {cotizacionActual.estado === 'anulada' && (
+                    <div style={{ color: '#B00020', fontWeight: 700 }}>ANULADA</div>
+                  )}
+                  {cotizacionActual.estado === 'vencida' && (
+                    <div style={{ color: '#B35900', fontWeight: 700 }}>VENCIDA</div>
+                  )}
+                </div>
+              </div>
+
+              <div style={{ marginBottom: '1rem', fontSize: '0.9rem' }}>
+                <div><strong>Cliente:</strong> {cotizacionActual.cliente_nombre || '—'}</div>
+                {cotizacionActual.cliente_telefono && <div><strong>Teléfono:</strong> {cotizacionActual.cliente_telefono}</div>}
+              </div>
+
+              <table style={{ width: '100%', borderCollapse: 'collapse', fontSize: '0.9rem' }}>
+                <thead>
+                  <tr>
+                    {['Producto', 'SKU', 'Cant.', 'Precio', 'Subtotal'].map((titulo, i) => (
+                      <th
+                        key={titulo}
+                        style={{ textAlign: i >= 2 ? 'right' : 'left', borderBottom: '1px solid #999', padding: '0.4rem 0.3rem' }}
+                      >
+                        {titulo}
+                      </th>
+                    ))}
+                  </tr>
+                </thead>
+                <tbody>
+                  {cotizacionActual.items.map((it) => (
+                    <tr key={it.id}>
+                      <td style={{ padding: '0.4rem 0.3rem', borderBottom: '1px solid #eee' }}>{it.producto}{it.marca ? ` · ${it.marca}` : ''}</td>
+                      <td style={{ padding: '0.4rem 0.3rem', borderBottom: '1px solid #eee' }}>{it.sku}</td>
+                      <td style={{ padding: '0.4rem 0.3rem', borderBottom: '1px solid #eee', textAlign: 'right' }}>{it.cantidad}</td>
+                      <td style={{ padding: '0.4rem 0.3rem', borderBottom: '1px solid #eee', textAlign: 'right' }}>{formatQ(it.precio_unitario)}</td>
+                      <td style={{ padding: '0.4rem 0.3rem', borderBottom: '1px solid #eee', textAlign: 'right' }}>{formatQ(it.subtotal)}</td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+
+              <div style={{ textAlign: 'right', fontSize: '1.15rem', fontWeight: 700, marginTop: '0.75rem' }}>
+                Total: {formatQ(cotizacionActual.total)}
+              </div>
+
+              {cotizacionActual.notas && (
+                <div style={{ marginTop: '1rem', fontSize: '0.9rem' }}>
+                  <strong>Notas:</strong> {cotizacionActual.notas}
+                </div>
+              )}
+
+              <div style={{ marginTop: '1.5rem', fontSize: '0.78rem', color: '#555', borderTop: '1px solid #ddd', paddingTop: '0.6rem' }}>
+                Precios en quetzales (Q). Sujetos a disponibilidad de existencias. Atendió: {cotizacionActual.vendedor}.
+              </div>
+            </div>
+          </>
+        )}
+
+        {/* Reporte semanal / mensual (solo admin), con descarga a Excel */}
+        {vista === 'periodo' && esAdmin && (
+          <>
+            <div className="top-bar">
+              <h2>Reporte {periodoTipo === 'mensual' ? 'mensual' : 'semanal'}</h2>
+            </div>
+
+            <div style={{ display: 'flex', gap: '0.5rem', flexWrap: 'wrap', alignItems: 'center', marginBottom: '0.75rem' }}>
+              <button className={periodoTipo === 'semanal' ? 'btn' : 'btn btn-secundario'} onClick={() => setPeriodoTipo('semanal')}>
+                Semanal
+              </button>
+              <button className={periodoTipo === 'mensual' ? 'btn' : 'btn btn-secundario'} onClick={() => setPeriodoTipo('mensual')}>
+                Mensual
+              </button>
+              <button className="btn btn-secundario" onClick={() => setPeriodoRef(moverPeriodo(periodoTipo, periodoRef, -1))}>
+                ◀ Anterior
+              </button>
+              <strong>{etiquetaPeriodo(periodoTipo, periodoDesde, periodoHasta)}</strong>
+              <button className="btn btn-secundario" onClick={() => setPeriodoRef(moverPeriodo(periodoTipo, periodoRef, 1))}>
+                Siguiente ▶
+              </button>
+              <input
+                type="date"
+                value={periodoRef}
+                onChange={(e) => {
+                  if (e.target.value) setPeriodoRef(e.target.value);
+                }}
+                style={{ width: 'auto', color: '#1b1b1b', background: '#fff' }}
+              />
+              <button className="btn btn-secundario" onClick={() => setPeriodoRef(hoyLocal())}>Hoy</button>
+              <button className="btn" onClick={descargarExcelPeriodo} disabled={descargandoExcel}>
+                {descargandoExcel ? 'Generando...' : '⬇ Descargar Excel'}
+              </button>
+            </div>
+            <p style={{ fontSize: '0.8rem', color: '#777', marginTop: 0 }}>
+              Del {periodoDesde} al {periodoHasta}. No se cuentan las ventas canceladas ni las compras anuladas.
+            </p>
+
+            {errorPeriodo && <p className="error-msg">{errorPeriodo}</p>}
+            {cargandoPeriodo && !rp && <p>Cargando...</p>}
+
+            {rp && (
+              <div style={{ opacity: cargandoPeriodo ? 0.5 : 1 }}>
+                <div className="cards-grid">
+                  <div className="card">
+                    <div className="valor">{formatQ(rp.resumen.total_vendido)}</div>
+                    <div className="etiqueta">Total vendido</div>
+                  </div>
+                  <div className="card">
+                    <div className="valor">{formatQ(rp.resumen.ganancia)}</div>
+                    <div className="etiqueta">Ganancia ({rp.resumen.margen_pct}% de lo vendido)</div>
+                  </div>
+                  <div className="card">
+                    <div className="valor">{rp.resumen.cantidad_ventas}</div>
+                    <div className="etiqueta">Ventas ({rp.resumen.unidades} unidades)</div>
+                  </div>
+                  <div className="card">
+                    <div className="valor">{formatQ(rp.resumen.ticket_promedio)}</div>
+                    <div className="etiqueta">Ticket promedio por venta</div>
+                  </div>
+                  <div className="card">
+                    <div className="valor">{formatQ(rp.compras.total)}</div>
+                    <div className="etiqueta">Compras del periodo ({rp.compras.cantidad})</div>
+                  </div>
+                  <div className="card">
+                    <div className="valor">{rp.resumen.canceladas}</div>
+                    <div className="etiqueta">Ventas canceladas</div>
+                  </div>
+                </div>
+
+                <div className="card" style={{ borderLeftColor: 'var(--verde-medio)', margin: '1.25rem 0' }}>
+                  <p className="etiqueta" style={{ marginBottom: '0.75rem' }}>Ventas por día</p>
+                  <ResponsiveContainer width="100%" height={240}>
+                    <BarChart data={datosGraficoPeriodo}>
+                      <CartesianGrid strokeDasharray="3 3" stroke="#eee" />
+                      <XAxis dataKey="etiqueta" fontSize={12} interval={periodoTipo === 'mensual' ? 1 : 0} />
+                      <YAxis fontSize={12} />
+                      <Tooltip formatter={(valor) => formatQ(valor)} />
+                      <Bar dataKey="total" fill="#40916C" />
+                    </BarChart>
+                  </ResponsiveContainer>
+                </div>
+
+                <p style={{ fontWeight: 600, marginBottom: '0.4rem' }}>Por día</p>
+                <TablaReporte
+                  columnas={[
+                    { titulo: 'Día', valor: (f) => etiquetaDia(f.fecha) },
+                    { titulo: 'Ventas', valor: (f) => f.cantidad_ventas },
+                    { titulo: 'Total vendido', valor: (f) => formatQ(f.total_vendido) },
+                    { titulo: 'Ganancia', valor: (f) => formatQ(f.ganancia) },
+                  ]}
+                  filas={rp.por_dia}
+                />
+
+                <p style={{ fontWeight: 600, margin: '1.25rem 0 0.4rem' }}>Por vendedor</p>
+                <TablaReporte
+                  columnas={[
+                    { titulo: 'Vendedor', valor: (f) => f.vendedor },
+                    { titulo: 'Ventas', valor: (f) => f.cantidad_ventas },
+                    { titulo: 'Total vendido', valor: (f) => formatQ(f.total_vendido) },
+                    { titulo: 'Ganancia', valor: (f) => formatQ(f.ganancia) },
+                  ]}
+                  filas={rp.por_vendedor}
+                />
+
+                <p style={{ fontWeight: 600, margin: '1.25rem 0 0.4rem' }}>Por método de pago</p>
+                <TablaReporte
+                  columnas={[
+                    { titulo: 'Método', valor: (f) => f.metodo_pago },
+                    { titulo: 'Ventas', valor: (f) => f.cantidad_ventas },
+                    { titulo: 'Total vendido', valor: (f) => formatQ(f.total_vendido) },
+                    { titulo: 'Ganancia', valor: (f) => formatQ(f.ganancia) },
+                  ]}
+                  filas={rp.por_metodo}
+                />
+
+                <p style={{ fontWeight: 600, margin: '1.25rem 0 0.4rem' }}>Por categoría</p>
+                <TablaReporte
+                  columnas={[
+                    { titulo: 'Categoría', valor: (f) => f.categoria },
+                    { titulo: 'Unidades', valor: (f) => f.unidades },
+                    { titulo: 'Total vendido', valor: (f) => formatQ(f.total_vendido) },
+                    { titulo: 'Ganancia', valor: (f) => formatQ(f.ganancia) },
+                  ]}
+                  filas={rp.por_categoria}
+                />
+
+                <p style={{ fontWeight: 600, margin: '1.25rem 0 0.4rem' }}>Productos más vendidos (los 10 primeros)</p>
+                <TablaReporte
+                  columnas={[
+                    { titulo: 'Producto', valor: (f) => (f.marca ? `${f.producto} · ${f.marca}` : f.producto) },
+                    { titulo: 'Unidades', valor: (f) => f.unidades },
+                    { titulo: 'Total vendido', valor: (f) => formatQ(f.total_vendido) },
+                    { titulo: 'Ganancia', valor: (f) => formatQ(f.ganancia) },
+                  ]}
+                  filas={rp.productos.slice(0, 10)}
+                />
+
+                <p style={{ fontWeight: 600, margin: '1.25rem 0 0.4rem' }}>Compras del periodo</p>
+                <TablaReporte
+                  columnas={[
+                    { titulo: 'N°', valor: (f) => f.id },
+                    { titulo: 'Fecha', valor: (f) => f.fecha },
+                    { titulo: 'Factura', valor: (f) => f.numero_factura || '—' },
+                    { titulo: 'Proveedor', valor: (f) => f.proveedor },
+                    { titulo: 'Total', valor: (f) => formatQ(f.total) },
+                  ]}
+                  filas={rp.compras.lista}
+                />
+
+                <p style={{ fontSize: '0.8rem', color: '#777', marginTop: '1rem' }}>
+                  El Excel trae además el detalle de cada venta y todos los productos vendidos.
+                </p>
               </div>
             )}
           </>
@@ -2044,7 +3530,7 @@ function App() {
                   <ul style={{ margin: '0.4rem 0 0.5rem', paddingLeft: '1.2rem', fontSize: '0.85rem' }}>
                     {venta.items.map((item, i) => (
                       <li key={i}>
-                        {item.cantidad}× {item.producto} — {formatQ(item.cantidad * item.precio_unitario)}
+                        {item.cantidad}× {item.producto}{item.marca ? ` (${item.marca})` : ''} — {formatQ(item.cantidad * item.precio_unitario)}
                       </li>
                     ))}
                   </ul>
@@ -2056,6 +3542,171 @@ function App() {
                   )}
                 </div>
               ))
+            )}
+          </>
+        )}
+
+        {/* Compras: registrar facturas de proveedores (suman al inventario). Solo admin. */}
+        {vista === 'compras' && esAdmin && (
+          <>
+            <div className="top-bar">
+              <h2>Compras</h2>
+            </div>
+
+            <div className="form-card" style={{ maxWidth: '720px', marginBottom: '1.5rem' }}>
+              <p style={{ marginTop: 0, marginBottom: '0.6rem', fontWeight: 600 }}>
+                Registrar factura de compra
+              </p>
+
+              <select
+                value={compraForm.proveedor_id}
+                onChange={(e) => setCompraForm({ ...compraForm, proveedor_id: e.target.value })}
+                style={{ marginBottom: '0.5rem' }}
+              >
+                <option value="">Proveedor (opcional)...</option>
+                {proveedores.map((pr) => (
+                  <option key={pr.id} value={pr.id}>{pr.nombre}</option>
+                ))}
+              </select>
+
+              <div style={{ display: 'flex', gap: '0.5rem', marginBottom: '0.75rem' }}>
+                <input
+                  placeholder="¿Proveedor nuevo? Escribí el nombre"
+                  value={nuevoProveedor}
+                  onChange={(e) => setNuevoProveedor(e.target.value)}
+                />
+                <button className="btn btn-secundario" onClick={handleCrearProveedor}>Agregar</button>
+              </div>
+
+              <input
+                placeholder="Número de factura"
+                value={compraForm.numero_factura}
+                onChange={(e) => setCompraForm({ ...compraForm, numero_factura: e.target.value })}
+              />
+              <input
+                type="date"
+                value={compraForm.fecha}
+                onChange={(e) => setCompraForm({ ...compraForm, fecha: e.target.value })}
+              />
+              <input
+                placeholder="Notas (opcional)"
+                value={compraForm.notas}
+                onChange={(e) => setCompraForm({ ...compraForm, notas: e.target.value })}
+              />
+
+              <p style={{ marginBottom: '0.4rem', fontSize: '0.85rem', color: '#555' }}>
+                Agregar productos a la factura:
+              </p>
+              <input
+                placeholder="Buscar por nombre, SKU, marca o código..."
+                value={busquedaCompra}
+                onChange={(e) => setBusquedaCompra(e.target.value)}
+              />
+              {productosParaCompra.map((p) => (
+                <div
+                  key={p.id}
+                  style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', padding: '0.35rem 0', borderBottom: '1px solid #eee', fontSize: '0.85rem' }}
+                >
+                  <span>{nombreConMarca(p)} · {p.sku} · stock {p.stock}</span>
+                  <button className="btn" onClick={() => agregarItemCompra(p)}>Agregar</button>
+                </div>
+              ))}
+              {busquedaCompra.trim() && productosParaCompra.length === 0 && (
+                <p style={{ fontSize: '0.85rem', color: '#777' }}>
+                  No hay productos con esa búsqueda. Si es nuevo, créalo primero en "Nuevo producto".
+                </p>
+              )}
+
+              {itemsCompra.length > 0 && (
+                <table className="tabla-productos" style={{ marginTop: '0.75rem' }}>
+                  <thead>
+                    <tr>
+                      <th>Producto</th>
+                      <th>Cantidad</th>
+                      <th>Costo unit.</th>
+                      <th>Subtotal</th>
+                      <th></th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {itemsCompra.map((it) => (
+                      <tr key={it.producto_id}>
+                        <td>
+                          <div>{it.nombre}</div>
+                          {it.marca && <div style={{ fontSize: '0.72rem', color: '#777' }}>{it.marca}</div>}
+                        </td>
+                        <td>
+                          <input
+                            type="number"
+                            min="1"
+                            step="1"
+                            className="cant-input"
+                            value={it.cantidad}
+                            onChange={(e) => cambiarItemCompra(it.producto_id, 'cantidad', e.target.value)}
+                          />
+                        </td>
+                        <td>
+                          <input
+                            type="number"
+                            min="0.01"
+                            step="0.01"
+                            value={it.costo_unitario}
+                            onChange={(e) => cambiarItemCompra(it.producto_id, 'costo_unitario', e.target.value)}
+                            style={{ width: '90px', color: '#1b1b1b', background: '#fff' }}
+                          />
+                        </td>
+                        <td>{formatQ((Number(it.cantidad) || 0) * (Number(it.costo_unitario) || 0))}</td>
+                        <td>
+                          <button className="btn btn-peligro" onClick={() => quitarItemCompra(it.producto_id)}>✕</button>
+                        </td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              )}
+
+              <p style={{ fontWeight: 700, marginTop: '0.75rem' }}>Total: {formatQ(totalCompra)}</p>
+              <button className="btn" onClick={handleGuardarCompra}>Guardar compra</button>
+              {mensajeCompra && <p style={{ marginTop: '0.6rem' }}>{mensajeCompra}</p>}
+            </div>
+
+            <p style={{ fontWeight: 600 }}>Compras recientes</p>
+            {historialCompras === null ? (
+              <p>Cargando...</p>
+            ) : historialCompras.length === 0 ? (
+              <p>Todavía no hay compras registradas.</p>
+            ) : (
+              <table className="tabla-productos">
+                <thead>
+                  <tr>
+                    <th>Fecha</th>
+                    <th>Factura</th>
+                    <th>Proveedor</th>
+                    <th>Total</th>
+                    <th>Registrada por</th>
+                    <th>Estado</th>
+                    <th></th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {historialCompras.map((c) => (
+                    <tr key={c.id} style={{ opacity: c.estado === 'anulada' ? 0.55 : 1 }}>
+                      {/* slice(0, 10) toma solo YYYY-MM-DD y evita que la zona horaria corra la fecha un día */}
+                      <td>{String(c.fecha).slice(0, 10)}</td>
+                      <td>{c.numero_factura || '—'}</td>
+                      <td>{c.proveedor || '—'}</td>
+                      <td>{formatQ(c.total)}</td>
+                      <td>{c.registrado_por || '—'}</td>
+                      <td>{c.estado === 'anulada' ? '⛔ Anulada' : '✅ Registrada'}</td>
+                      <td>
+                        {c.estado !== 'anulada' && (
+                          <button className="btn btn-peligro" onClick={() => handleAnularCompra(c)}>Anular</button>
+                        )}
+                      </td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
             )}
           </>
         )}

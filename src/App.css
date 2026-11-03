@@ -335,3 +335,19 @@ body {
 .app-shell.oscuro .etiqueta {
   color: #9AA0A3;
 }
+
+/* ===== Campos numéricos siempre legibles (cantidad, costo, precio, stock) ===== */
+input[type="number"],
+.cant-input {
+  color: #1b1b1b !important;
+  -webkit-text-fill-color: #1b1b1b;
+  background-color: #fff !important;
+  opacity: 1;
+}
+
+.cant-input {
+  min-width: 64px;
+  padding-left: 0.4rem;
+  padding-right: 0.4rem;
+  text-align: center;
+}
