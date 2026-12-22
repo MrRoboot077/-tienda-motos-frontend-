@@ -1,6 +1,12 @@
 import { useState, useEffect, useRef, Fragment } from 'react';
 import { createPortal } from 'react-dom';
-import { LineChart, Line, BarChart, Bar, XAxis, YAxis, Tooltip, ResponsiveContainer, CartesianGrid } from 'recharts';
+import { AreaChart, Area, BarChart, Bar, XAxis, YAxis, Tooltip, ResponsiveContainer, CartesianGrid, ReferenceLine } from 'recharts';
+import {
+  LayoutDashboard, ShoppingCart, FileText, Package, PackagePlus, Truck, ChartColumn, CalendarRange, Search,
+  Receipt, Users, Moon, Sun, LogOut, Printer, CircleCheck, Ban, RefreshCw, Download, ArrowLeft, ChevronDown,
+  ChevronRight, ChevronLeft, X, TrendingUp, TrendingDown, Plus, Wallet, Wrench, CreditCard, Banknote, Hourglass,
+  Minus, Boxes, Trophy, TriangleAlert,
+} from 'lucide-react';
 import './App.css';
 
 // Cambiá esta IP por la de tu PC cuando quieras probar desde el celular en la misma red WiFi
@@ -55,14 +61,683 @@ const DatoDetalle = ({ titulo, children }) => (
   </div>
 );
 
+// ==================== ESTILOS GENERALES, ANIMACIONES Y DASHBOARD ====================
+// Todo el aspecto nuevo vive aquí, en un solo lugar, para ajustarlo fácil (colores, tamaños, velocidad de animaciones).
+// Los colores usan variables: se cambian en las dos primeras reglas (modo claro y modo oscuro).
+const ESTILOS_APP = `
+  .app-shell {
+    --d-card: #ffffff; --d-borde: #e3e9e5; --d-texto: #1b2a22; --d-suave: #6b7b72;
+    --d-verde: #2d6a4f; --d-verde2: #40916c; --d-verde-claro: #d8f3dc; --d-rojo: #c0392b; --d-ambar: #d98a00;
+    --d-sombra: 0 1px 2px rgba(16, 40, 28, 0.06), 0 6px 18px rgba(16, 40, 28, 0.07);
+  }
+  .app-shell.oscuro {
+    --d-card: #1d2823; --d-borde: #2b3a33; --d-texto: #e8efe9; --d-suave: #9fb2a7; --d-verde-claro: rgba(64, 145, 108, 0.22);
+    --d-sombra: 0 1px 2px rgba(0, 0, 0, 0.35), 0 8px 22px rgba(0, 0, 0, 0.28);
+  }
+
+  /* Botones con ícono */
+  .btn { display: inline-flex; align-items: center; justify-content: center; gap: 0.4rem; }
+  .btn svg { flex: 0 0 auto; }
+
+  /* Menú lateral */
+  .sidebar h1.marca { display: flex; align-items: center; gap: 0.65rem; }
+  .marca-icono { display: inline-flex; align-items: center; justify-content: center; width: 34px; height: 34px; border-radius: 10px; background: color-mix(in srgb, currentColor 16%, transparent); }
+  .sidebar .nav-seccion { margin: 1.1rem 1.25rem 0.3rem; font-size: 0.68rem; letter-spacing: 0.09em; text-transform: uppercase; opacity: 0.55; }
+  .sidebar nav button { display: flex; align-items: center; gap: 0.65rem; transition: background 0.18s ease, box-shadow 0.18s ease; }
+  .sidebar nav button svg { flex: 0 0 auto; opacity: 0.92; transition: transform 0.18s ease; }
+  .sidebar nav button:hover svg { transform: translateX(2px) scale(1.08); }
+  .sidebar nav button.activo { box-shadow: inset 3px 0 0 currentColor; }
+  .usuario-chip { display: flex; align-items: center; gap: 0.65rem; }
+  .usuario-avatar { display: inline-flex; align-items: center; justify-content: center; flex: 0 0 auto; width: 34px; height: 34px; border-radius: 50%; font-weight: 700; font-size: 0.85rem; background: color-mix(in srgb, currentColor 18%, transparent); }
+  .usuario-datos { min-width: 0; line-height: 1.25; }
+  .usuario-datos strong { display: block; font-size: 0.85rem; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .usuario-datos span { font-size: 0.72rem; opacity: 0.65; text-transform: capitalize; }
+
+  /* Etiquetas de estado */
+  .badge { display: inline-flex; align-items: center; gap: 0.3rem; padding: 0.18rem 0.6rem; border-radius: 999px; font-size: 0.74rem; font-weight: 600; line-height: 1.35; white-space: nowrap; }
+  .badge-verde { background: #dff3e6; color: #1b6b3f; }
+  .badge-naranja { background: #fdebd3; color: #a35a00; }
+  .badge-azul { background: #dcebfb; color: #1d5a9e; }
+  .badge-rojo { background: #fde2e5; color: #a3162b; }
+  .badge-gris { background: #e9ecea; color: #55625b; }
+  .app-shell.oscuro .badge-verde { background: rgba(64, 145, 108, 0.26); color: #8fe0b5; }
+  .app-shell.oscuro .badge-naranja { background: rgba(217, 138, 0, 0.26); color: #ffc873; }
+  .app-shell.oscuro .badge-azul { background: rgba(60, 130, 210, 0.26); color: #9cc8f5; }
+  .app-shell.oscuro .badge-rojo { background: rgba(192, 57, 43, 0.3); color: #ffb3ba; }
+  .app-shell.oscuro .badge-gris { background: rgba(255, 255, 255, 0.1); color: #c4d0c9; }
+
+  /* Dashboard */
+  .dash { color: var(--d-texto); }
+  .dash h2, .dash h3, .dash-panel strong { color: var(--d-texto); }
+  .dash-cabecera { display: flex; justify-content: space-between; align-items: flex-end; gap: 1rem; flex-wrap: wrap; margin-bottom: 1rem; animation: dashEntrada 0.45s ease both; }
+  .dash-cabecera h2 { margin: 0; font-size: 1.55rem; letter-spacing: -0.01em; }
+  .dash-fecha { margin: 0.2rem 0 0; color: var(--d-suave); font-size: 0.88rem; }
+  .dash-acciones { display: flex; gap: 0.55rem; flex-wrap: wrap; margin-bottom: 1.1rem; }
+  .dash-accion { display: inline-flex; align-items: center; gap: 0.45rem; padding: 0.55rem 0.95rem; border-radius: 10px; border: 1px solid var(--d-borde); background: var(--d-card); color: var(--d-texto); cursor: pointer; font: inherit; font-size: 0.88rem; font-weight: 600; transition: transform 0.15s ease, box-shadow 0.15s ease, border-color 0.15s ease; animation: dashEntrada 0.45s ease both; animation-delay: calc(var(--i, 0) * 60ms); }
+  .dash-accion:hover { transform: translateY(-2px); box-shadow: var(--d-sombra); border-color: var(--d-verde2); }
+  .dash-accion svg { color: var(--d-verde2); }
+  .dash-kpis { display: grid; grid-template-columns: repeat(auto-fit, minmax(215px, 1fr)); gap: 1rem; margin-bottom: 1rem; }
+  .dash-kpi { position: relative; overflow: hidden; background: var(--d-card); border: 1px solid var(--d-borde); border-radius: 14px; padding: 1rem 1.1rem; box-shadow: var(--d-sombra); transition: transform 0.2s ease; animation: dashEntrada 0.5s ease both; animation-delay: calc(var(--i, 0) * 70ms); }
+  .dash-kpi:hover { transform: translateY(-3px); }
+  .dash-kpi::after { content: ''; position: absolute; right: -30px; top: -30px; width: 100px; height: 100px; border-radius: 50%; background: var(--d-verde-claro); opacity: 0.75; }
+  .dash-kpi-icono { position: relative; z-index: 1; display: inline-flex; align-items: center; justify-content: center; width: 38px; height: 38px; border-radius: 11px; background: var(--d-verde-claro); color: var(--d-verde2); margin-bottom: 0.65rem; }
+  .dash-kpi-etiqueta { position: relative; z-index: 1; margin: 0; color: var(--d-suave); font-size: 0.8rem; }
+  .dash-kpi-valor { position: relative; z-index: 1; color: var(--d-texto); margin: 0.1rem 0 0.3rem; font-size: 1.65rem; font-weight: 800; letter-spacing: -0.02em; font-variant-numeric: tabular-nums; }
+  .dash-kpi-pie { position: relative; z-index: 1; display: flex; align-items: center; gap: 0.45rem; flex-wrap: wrap; font-size: 0.78rem; color: var(--d-suave); }
+  .dash-variacion { display: inline-flex; align-items: center; gap: 0.2rem; padding: 0.1rem 0.45rem; border-radius: 999px; font-size: 0.74rem; font-weight: 700; }
+  .dash-variacion.sube { background: #dff3e6; color: #1b6b3f; }
+  .dash-variacion.baja { background: #fde2e5; color: #a3162b; }
+  .dash-variacion.igual { background: var(--d-borde); color: var(--d-suave); }
+  .app-shell.oscuro .dash-variacion.sube { background: rgba(64, 145, 108, 0.26); color: #8fe0b5; }
+  .app-shell.oscuro .dash-variacion.baja { background: rgba(192, 57, 43, 0.3); color: #ffb3ba; }
+  .dash-rejilla { display: grid; grid-template-columns: minmax(0, 2fr) minmax(0, 1fr); gap: 1rem; margin-bottom: 1rem; }
+  .dash-rejilla-2 { display: grid; grid-template-columns: repeat(auto-fit, minmax(300px, 1fr)); gap: 1rem; margin-bottom: 1rem; }
+  .dash-panel { min-width: 0; background: var(--d-card); border: 1px solid var(--d-borde); border-radius: 14px; padding: 1rem 1.1rem; box-shadow: var(--d-sombra); animation: dashEntrada 0.5s ease both; animation-delay: calc(var(--i, 0) * 80ms); }
+  .dash-panel h3 { display: flex; align-items: center; gap: 0.5rem; margin: 0 0 0.75rem; font-size: 0.98rem; }
+  .dash-panel h3 svg { color: var(--d-verde2); }
+  .dash-panel-cabecera { display: flex; justify-content: space-between; align-items: flex-start; gap: 0.75rem; flex-wrap: wrap; margin-bottom: 0.5rem; }
+  .dash-leyenda { display: flex; gap: 0.9rem; font-size: 0.76rem; color: var(--d-suave); }
+  .dash-leyenda i { display: inline-block; width: 9px; height: 9px; border-radius: 50%; margin-right: 0.35rem; }
+  .dash-lista { list-style: none; margin: 0; padding: 0; }
+  .dash-item { display: flex; align-items: center; gap: 0.7rem; width: 100%; padding: 0.55rem 0.4rem; border: 0; border-radius: 10px; background: transparent; color: inherit; font: inherit; text-align: left; cursor: pointer; transition: background 0.15s ease; }
+  .dash-item:hover { background: var(--d-verde-claro); }
+  .dash-item.sin-clic { cursor: default; }
+  .dash-item.sin-clic:hover { background: transparent; }
+  .dash-item-texto { flex: 1; min-width: 0; }
+  .dash-item-titulo { color: var(--d-texto); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 0.88rem; font-weight: 600; }
+  .dash-item-sub { font-size: 0.74rem; color: var(--d-suave); }
+  .dash-item-valor { color: var(--d-texto); font-size: 0.88rem; font-weight: 700; font-variant-numeric: tabular-nums; white-space: nowrap; }
+  .dash-barra { height: 6px; margin-top: 0.4rem; border-radius: 99px; background: var(--d-borde); overflow: hidden; }
+  .dash-barra > span { display: block; height: 100%; width: var(--ancho, 0%); border-radius: 99px; background: var(--d-verde2); transform-origin: left; animation: dashBarra 0.9s cubic-bezier(0.2, 0.8, 0.2, 1) both; animation-delay: 0.25s; }
+  .dash-barra.aviso > span { background: var(--d-ambar); }
+  .dash-barra.alerta > span { background: var(--d-rojo); }
+  .dash-puesto { display: inline-flex; align-items: center; justify-content: center; flex: 0 0 auto; width: 26px; height: 26px; border-radius: 8px; background: var(--d-verde-claro); color: var(--d-verde2); font-size: 0.8rem; font-weight: 800; }
+  .dash-icono-venta { display: inline-flex; align-items: center; justify-content: center; flex: 0 0 auto; width: 32px; height: 32px; border-radius: 10px; background: var(--d-verde-claro); color: var(--d-verde2); }
+  .dash-vacio { display: flex; flex-direction: column; align-items: center; gap: 0.4rem; padding: 1.2rem 0.5rem; color: var(--d-suave); font-size: 0.85rem; text-align: center; }
+  .dash-vacio svg { color: var(--d-verde2); }
+  .dash-mas { margin-top: 0.5rem; border: 0; background: transparent; color: var(--d-verde2); font: inherit; font-size: 0.82rem; font-weight: 600; cursor: pointer; }
+  .dash-mas:hover { text-decoration: underline; }
+  .dash-esqueleto { height: 112px; border-radius: 14px; background: linear-gradient(90deg, var(--d-borde) 25%, transparent 50%, var(--d-borde) 75%); background-size: 200% 100%; animation: dashBrillo 1.2s linear infinite; }
+  .dash-mini-kpis { display: grid; grid-template-columns: repeat(auto-fit, minmax(150px, 1fr)); gap: 0.75rem; margin: 0.25rem 0 0.85rem; }
+  .dash-mini { padding: 0.65rem 0.8rem; border-radius: 12px; background: var(--d-verde-claro); color: var(--d-texto); }
+  .dash-mini > span { display: block; font-size: 0.74rem; opacity: 0.8; }
+  .dash-mini > strong { display: block; margin: 0.15rem 0; font-size: 1.2rem; font-variant-numeric: tabular-nums; color: inherit; }
+  .dash-mini > small { display: flex; align-items: center; gap: 0.35rem; flex-wrap: wrap; font-size: 0.72rem; opacity: 0.9; }
+  .dash-mini.destacado { background: var(--d-verde); color: #ffffff; }
+  .dash-aviso { display: flex; align-items: flex-start; gap: 0.5rem; margin-top: 0.75rem; padding: 0.6rem 0.7rem; border-radius: 10px; background: #fdebd3; color: #8a4b00; font-size: 0.8rem; line-height: 1.35; }
+  .dash-aviso svg { flex: 0 0 auto; margin-top: 0.1rem; }
+  .app-shell.oscuro .dash-aviso { background: rgba(217, 138, 0, 0.22); color: #ffc873; }
+  .dash-nota { margin: 0.6rem 0 0; font-size: 0.76rem; color: var(--d-suave); }
+  .dash-tip { padding: 0.6rem 0.75rem; border-radius: 10px; border: 1px solid var(--d-borde); background: var(--d-card); color: var(--d-texto); box-shadow: var(--d-sombra); font-size: 0.82rem; line-height: 1.5; }
+  .dash-tip strong { color: var(--d-texto); }
+  .girando { animation: dashGirar 0.9s linear infinite; }
+  @keyframes dashEntrada { from { opacity: 0; transform: translateY(14px); } to { opacity: 1; transform: none; } }
+  @keyframes dashBarra { from { transform: scaleX(0); } to { transform: scaleX(1); } }
+  @keyframes dashBrillo { to { background-position: -200% 0; } }
+  @keyframes dashGirar { to { transform: rotate(360deg); } }
+  @media (max-width: 900px) { .dash-rejilla { grid-template-columns: minmax(0, 1fr); } }
+  /* Si la persona pidió menos movimiento en su sistema, se quitan las animaciones */
+  @media (prefers-reduced-motion: reduce) {
+    .dash, .dash *, .sidebar nav button, .sidebar nav button svg { animation: none !important; transition: none !important; }
+  }
+`;
+
+// Número que "sube" contando hasta su valor (y se acomoda suave cuando cambia al actualizar)
+const Contador = ({ valor, formato = (v) => String(Math.round(v)), duracion = 900 }) => {
+  const destino = Number(valor) || 0;
+  const [mostrado, setMostrado] = useState(0);
+  const ultimo = useRef(0);
+
+  useEffect(() => {
+    if (typeof window !== 'undefined' && window.matchMedia && window.matchMedia('(prefers-reduced-motion: reduce)').matches) {
+      ultimo.current = destino;
+      setMostrado(destino);
+      return undefined;
+    }
+    const origen = ultimo.current;
+    let inicio = null;
+    let cuadro;
+    const paso = (t) => {
+      const ahora = typeof t === 'number' ? t : performance.now();
+      if (inicio === null) inicio = ahora;
+      const avance = Math.min((ahora - inicio) / duracion, 1);
+      const actual = origen + (destino - origen) * (1 - Math.pow(1 - avance, 3));
+      ultimo.current = actual;
+      setMostrado(actual);
+      if (avance < 1) cuadro = requestAnimationFrame(paso);
+    };
+    cuadro = requestAnimationFrame(paso);
+    return () => cancelAnimationFrame(cuadro);
+  }, [destino, duracion]);
+
+  return <>{formato(mostrado)}</>;
+};
+
+// Cambio porcentual con flecha: verde si sube, rojo si baja
+const Variacion = ({ pct }) => {
+  if (pct === null || pct === undefined) {
+    return <span className="dash-variacion igual"><Minus size={12} aria-hidden="true" /> Sin comparación</span>;
+  }
+  const clase = pct > 0 ? 'sube' : pct < 0 ? 'baja' : 'igual';
+  const Icono = pct > 0 ? TrendingUp : pct < 0 ? TrendingDown : Minus;
+  return (
+    <span className={`dash-variacion ${clase}`}>
+      <Icono size={12} aria-hidden="true" />
+      {`${pct > 0 ? '+' : ''}${pct}%`}
+    </span>
+  );
+};
+
+const TarjetaKpi = ({ Icono, etiqueta, valor, formato, pie, indice }) => (
+  <div className="dash-kpi" style={{ '--i': indice }}>
+    <span className="dash-kpi-icono"><Icono size={20} aria-hidden="true" /></span>
+    <p className="dash-kpi-etiqueta">{etiqueta}</p>
+    <p className="dash-kpi-valor"><Contador valor={valor} formato={formato} /></p>
+    <div className="dash-kpi-pie">{pie}</div>
+  </div>
+);
+
+const VacioDash = ({ Icono, texto }) => (
+  <div className="dash-vacio">
+    <Icono size={26} aria-hidden="true" />
+    <span>{texto}</span>
+  </div>
+);
+
+// "vence hoy", "vence mañana", "vence en 3 días"
+const textoVence = (vigencia, hoy) => {
+  const dias = Math.round((new Date(`${vigencia}T00:00:00`) - new Date(`${hoy}T00:00:00`)) / 86400000);
+  if (dias <= 0) return 'vence hoy';
+  if (dias === 1) return 'vence mañana';
+  return `vence en ${dias} días`;
+};
+
+// Montos cortos para los ejes de las gráficas: 850 -> Q850, 12500 -> Q13k
+const formatQCorto = (v) => (Math.abs(v) >= 1000 ? `Q${(v / 1000).toFixed(Math.abs(v) >= 10000 ? 0 : 1)}k` : `Q${Math.round(v)}`);
+
+// Globo que aparece al pasar el mouse por una barra del inventario
+const TooltipInventario = ({ active, payload }) => {
+  if (!active || !payload || payload.length === 0) return null;
+  const c = payload[0].payload;
+  return (
+    <div className="dash-tip">
+      <strong>{c.categoria}</strong>
+      <div>Valor de venta: {formatQ(c.valor_venta)}</div>
+      <div>Costo real: {formatQ(c.costo)}</div>
+      <div>Ganancia potencial: {formatQ(c.ganancia_potencial)}</div>
+      <div>{c.unidades} {c.unidades === 1 ? 'unidad' : 'unidades'}</div>
+    </div>
+  );
+};
+
+const PanelDashboard = ({ datos, cargando, error, usuario, esAdmin, actualizado, onActualizar, onIr }) => {
+  const ahora = new Date();
+  const hora = ahora.getHours();
+  const saludo = hora < 12 ? 'Buenos días' : hora < 19 ? 'Buenas tardes' : 'Buenas noches';
+  const fechaLarga = ahora.toLocaleDateString('es-GT', { weekday: 'long', day: 'numeric', month: 'long', year: 'numeric' });
+  const primerNombre = (usuario?.nombre || '').split(' ')[0];
+
+  const acciones = [
+    { Icono: ShoppingCart, texto: 'Nueva venta', destino: 'ventas' },
+    { Icono: FileText, texto: 'Nueva cotización', destino: 'nuevaCotizacion' },
+    ...(esAdmin
+      ? [
+          { Icono: Truck, texto: 'Registrar compra', destino: 'compras' },
+          { Icono: PackagePlus, texto: 'Nuevo producto', destino: 'nuevoProducto' },
+        ]
+      : []),
+  ];
+
+  // Serie de la semana para el gráfico
+  const serie = datos?.serie_7dias || [];
+  const datosGrafico = serie.map((d) => ({
+    etiqueta: new Date(`${d.fecha}T00:00:00`).toLocaleDateString('es-GT', { weekday: 'short', day: '2-digit' }),
+    actual: d.total,
+    anterior: d.total_anterior,
+  }));
+  const sumaSemana = serie.reduce((suma, d) => suma + d.total, 0);
+  const sumaAnterior = serie.reduce((suma, d) => suma + d.total_anterior, 0);
+  const variacionSemana = sumaAnterior > 0 ? Math.round(((sumaSemana - sumaAnterior) / sumaAnterior) * 1000) / 10 : null;
+
+  const maxUnidades = Math.max(1, ...((datos?.top_semana || []).map((t) => t.unidades)));
+
+  return (
+    <div className="dash">
+      <div className="dash-cabecera">
+        <div>
+          <h2>{saludo}{primerNombre ? `, ${primerNombre}` : ''}</h2>
+          <p className="dash-fecha">
+            {fechaLarga.charAt(0).toUpperCase() + fechaLarga.slice(1)}
+            {actualizado ? ` · actualizado a las ${actualizado.toLocaleTimeString('es-GT', { hour: '2-digit', minute: '2-digit' })}` : ''}
+          </p>
+        </div>
+        <button className="dash-accion" onClick={onActualizar}>
+          <RefreshCw size={16} className={cargando ? 'girando' : ''} aria-hidden="true" />
+          Actualizar
+        </button>
+      </div>
+
+      <div className="dash-acciones">
+        {acciones.map((a, i) => (
+          <button key={a.destino} className="dash-accion" style={{ '--i': i }} onClick={() => onIr(a.destino)}>
+            <a.Icono size={16} aria-hidden="true" />
+            {a.texto}
+          </button>
+        ))}
+      </div>
+
+      {error && <p className="error-msg">{error}</p>}
+
+      {!datos ? (
+        <div className="dash-kpis" aria-busy="true">
+          {[0, 1, 2, 3].map((i) => (
+            <div key={i} className="dash-esqueleto" />
+          ))}
+        </div>
+      ) : (
+        <>
+          {esAdmin ? (
+            <div className="dash-kpis">
+              <TarjetaKpi
+                indice={0}
+                Icono={ShoppingCart}
+                etiqueta="Ventas de hoy"
+                valor={datos.hoy.total}
+                formato={formatQ}
+                pie={
+                  <>
+                    <Variacion pct={datos.hoy.variacion_vs_ayer_pct} />
+                    <span>{datos.hoy.ventas} {datos.hoy.ventas === 1 ? 'venta' : 'ventas'} · ticket {formatQ(datos.hoy.ticket)}</span>
+                  </>
+                }
+              />
+              <TarjetaKpi
+                indice={1}
+                Icono={Wallet}
+                etiqueta="Ganancia de hoy"
+                valor={datos.hoy.ganancia}
+                formato={formatQ}
+                pie={<span>Margen {datos.hoy.margen_pct}% sobre lo vendido</span>}
+              />
+              <TarjetaKpi
+                indice={2}
+                Icono={ChartColumn}
+                etiqueta="Ventas del mes"
+                valor={datos.mes.total}
+                formato={formatQ}
+                pie={
+                  <>
+                    <Variacion pct={datos.mes.variacion_pct} />
+                    <span>vs mismo tramo del mes pasado</span>
+                  </>
+                }
+              />
+              <TarjetaKpi
+                indice={3}
+                Icono={Truck}
+                etiqueta="Compras del mes"
+                valor={datos.compras_mes.total}
+                formato={formatQ}
+                pie={<span>{datos.compras_mes.cantidad} {datos.compras_mes.cantidad === 1 ? 'factura registrada' : 'facturas registradas'}</span>}
+              />
+            </div>
+          ) : (
+            <div className="dash-kpis">
+              <TarjetaKpi
+                indice={0}
+                Icono={FileText}
+                etiqueta="Mis cotizaciones vigentes"
+                valor={datos.cotizaciones.vigentes}
+                pie={<span>Pendientes de convertir en venta</span>}
+              />
+              <TarjetaKpi
+                indice={1}
+                Icono={Hourglass}
+                etiqueta="Por vencer (3 días)"
+                valor={datos.cotizaciones.por_vencer.length}
+                pie={<span>Conviene darles seguimiento</span>}
+              />
+              <TarjetaKpi
+                indice={2}
+                Icono={Boxes}
+                etiqueta="Productos con stock bajo"
+                valor={datos.stock_bajo.cantidad}
+                pie={<span>En o por debajo del mínimo</span>}
+              />
+            </div>
+          )}
+
+          <div className={esAdmin ? 'dash-rejilla' : 'dash-rejilla-2'}>
+            {esAdmin && (
+              <div className="dash-panel" style={{ '--i': 4 }}>
+                <div className="dash-panel-cabecera">
+                  <div>
+                    <h3><ChartColumn size={18} aria-hidden="true" /> Ventas de los últimos 7 días</h3>
+                    <div style={{ display: 'flex', alignItems: 'center', gap: '0.5rem', flexWrap: 'wrap' }}>
+                      <strong style={{ fontSize: '1.15rem' }}><Contador valor={sumaSemana} formato={formatQ} /></strong>
+                      <Variacion pct={variacionSemana} />
+                      <span style={{ fontSize: '0.78rem', color: 'var(--d-suave)' }}>vs semana anterior</span>
+                    </div>
+                  </div>
+                  <div className="dash-leyenda">
+                    <span><i style={{ background: '#40916c' }} />Esta semana</span>
+                    <span><i style={{ background: '#9fb2a7' }} />Semana anterior</span>
+                  </div>
+                </div>
+                <ResponsiveContainer width="100%" height={250}>
+                  <AreaChart data={datosGrafico} margin={{ top: 8, right: 8, left: -8, bottom: 0 }}>
+                    <defs>
+                      <linearGradient id="relleno-semana" x1="0" y1="0" x2="0" y2="1">
+                        <stop offset="0%" stopColor="#40916c" stopOpacity={0.45} />
+                        <stop offset="100%" stopColor="#40916c" stopOpacity={0.02} />
+                      </linearGradient>
+                    </defs>
+                    <CartesianGrid strokeDasharray="3 3" stroke="#9fb2a7" strokeOpacity={0.25} vertical={false} />
+                    <XAxis dataKey="etiqueta" fontSize={12} tickLine={false} axisLine={false} />
+                    <YAxis fontSize={12} tickLine={false} axisLine={false} />
+                    <Tooltip formatter={(valor) => formatQ(valor)} />
+                    <Area type="monotone" dataKey="anterior" name="Semana anterior" stroke="#9fb2a7" strokeWidth={2} strokeDasharray="5 5" fill="none" dot={false} animationDuration={1100} />
+                    <Area type="monotone" dataKey="actual" name="Esta semana" stroke="#40916c" strokeWidth={3} fill="url(#relleno-semana)" dot={{ r: 3 }} activeDot={{ r: 6 }} animationDuration={1100} />
+                  </AreaChart>
+                </ResponsiveContainer>
+              </div>
+            )}
+
+            <div className="dash-panel" style={{ '--i': 5 }}>
+              <h3><Boxes size={18} aria-hidden="true" /> Stock bajo</h3>
+              {datos.stock_bajo.lista.length === 0 ? (
+                <VacioDash Icono={CircleCheck} texto="Todo el inventario está en niveles normales" />
+              ) : (
+                <ul className="dash-lista">
+                  {datos.stock_bajo.lista.map((p) => {
+                    const proporcion = p.stock_minimo > 0 ? Math.min(100, Math.round((p.stock / p.stock_minimo) * 100)) : 0;
+                    return (
+                      <li key={p.id}>
+                        <button className="dash-item" onClick={() => onIr('inventario', p.sku)}>
+                          <span className="dash-item-texto">
+                            <div className="dash-item-titulo">{p.nombre}{p.marca ? ` · ${p.marca}` : ''}</div>
+                            <div className="dash-item-sub">SKU {p.sku} · stock {p.stock} de mínimo {p.stock_minimo}</div>
+                            <div className={`dash-barra ${p.stock === 0 ? 'alerta' : 'aviso'}`}>
+                              <span style={{ '--ancho': `${Math.max(proporcion, 4)}%` }} />
+                            </div>
+                          </span>
+                        </button>
+                      </li>
+                    );
+                  })}
+                </ul>
+              )}
+              {datos.stock_bajo.cantidad > datos.stock_bajo.lista.length && (
+                <button className="dash-mas" onClick={() => onIr('inventario', '')}>
+                  Ver los {datos.stock_bajo.cantidad - datos.stock_bajo.lista.length} restantes en el inventario
+                </button>
+              )}
+            </div>
+
+            {!esAdmin && (
+              <div className="dash-panel" style={{ '--i': 6 }}>
+                <h3><Hourglass size={18} aria-hidden="true" /> Cotizaciones por vencer</h3>
+                {datos.cotizaciones.por_vencer.length === 0 ? (
+                  <VacioDash Icono={CircleCheck} texto="No tienes cotizaciones por vencer" />
+                ) : (
+                  <ul className="dash-lista">
+                    {datos.cotizaciones.por_vencer.map((c) => (
+                      <li key={c.id}>
+                        <button className="dash-item" onClick={() => onIr('cotizacion', c.id)}>
+                          <span className="dash-item-texto">
+                            <div className="dash-item-titulo">{c.numero} · {c.cliente_nombre || 'Sin nombre'}</div>
+                            <div className="dash-item-sub">{textoVence(c.vigencia_hasta, datos.fecha)}</div>
+                          </span>
+                          <span className="dash-item-valor">{formatQ(c.total)}</span>
+                        </button>
+                      </li>
+                    ))}
+                  </ul>
+                )}
+                <button className="dash-mas" onClick={() => onIr('cotizaciones')}>Ver todas mis cotizaciones</button>
+              </div>
+            )}
+          </div>
+
+          {esAdmin && datos.proyeccion && datos.inventario && (
+            <>
+              <div className="dash-rejilla">
+                <div className="dash-panel" style={{ '--i': 9 }}>
+                  <h3><TrendingUp size={18} aria-hidden="true" /> Proyección de ganancias del mes</h3>
+                  <div className="dash-mini-kpis">
+                    <div className="dash-mini">
+                      <span>Ganancia acumulada</span>
+                      <strong><Contador valor={datos.proyeccion.ganancia_acumulada} formato={formatQ} /></strong>
+                      <small>Día {datos.proyeccion.dia_actual} de {datos.proyeccion.dias_mes}</small>
+                    </div>
+                    <div className="dash-mini destacado">
+                      <span>Proyección al cierre</span>
+                      <strong><Contador valor={datos.proyeccion.ganancia_proyectada} formato={formatQ} /></strong>
+                      <small><Variacion pct={datos.proyeccion.variacion_vs_mes_anterior_pct} /> vs mes pasado</small>
+                    </div>
+                    <div className="dash-mini">
+                      <span>Ritmo diario</span>
+                      <strong><Contador valor={datos.proyeccion.ritmo_diario} formato={formatQ} /></strong>
+                      <small>Ventas proyectadas: {formatQ(datos.proyeccion.ventas_proyectadas)}</small>
+                    </div>
+                  </div>
+                  <ResponsiveContainer width="100%" height={220}>
+                    <AreaChart data={datos.proyeccion.serie} margin={{ top: 8, right: 8, left: -4, bottom: 0 }}>
+                      <defs>
+                        <linearGradient id="relleno-proyeccion" x1="0" y1="0" x2="0" y2="1">
+                          <stop offset="0%" stopColor="#40916c" stopOpacity={0.45} />
+                          <stop offset="100%" stopColor="#40916c" stopOpacity={0.02} />
+                        </linearGradient>
+                      </defs>
+                      <CartesianGrid strokeDasharray="3 3" stroke="#9fb2a7" strokeOpacity={0.25} vertical={false} />
+                      <XAxis dataKey="dia" fontSize={12} tickLine={false} axisLine={false} />
+                      <YAxis fontSize={12} tickLine={false} axisLine={false} tickFormatter={formatQCorto} />
+                      <Tooltip formatter={(valor, nombre) => [formatQ(valor), nombre]} labelFormatter={(dia) => `Día ${dia}`} />
+                      <ReferenceLine x={datos.proyeccion.dia_actual} stroke="#9fb2a7" strokeDasharray="3 3" label={{ value: 'Hoy', position: 'insideTopLeft', fontSize: 11, fill: '#9fb2a7' }} />
+                      <Area type="monotone" dataKey="proyeccion" name="Proyección" stroke="#9fb2a7" strokeWidth={2} strokeDasharray="5 5" fill="none" dot={false} animationDuration={1100} />
+                      <Area type="monotone" dataKey="acumulada" name="Acumulada" stroke="#40916c" strokeWidth={3} fill="url(#relleno-proyeccion)" dot={false} animationDuration={1100} />
+                    </AreaChart>
+                  </ResponsiveContainer>
+                  <p className="dash-nota">
+                    Es una estimación: supone que el resto del mes se vende al ritmo promedio diario de lo que va.
+                    El mes pasado cerró con {formatQ(datos.proyeccion.ganancia_mes_anterior)} de ganancia.
+                  </p>
+                  {!datos.proyeccion.confiable && (
+                    <div className="dash-aviso">
+                      <TriangleAlert size={16} aria-hidden="true" />
+                      <span>Todavía es pronto en el mes (día {datos.proyeccion.dia_actual} de {datos.proyeccion.dias_mes}): la proyección se afina con más días de ventas.</span>
+                    </div>
+                  )}
+                </div>
+
+                <div className="dash-panel" style={{ '--i': 10 }}>
+                  <h3><Boxes size={18} aria-hidden="true" /> Inventario</h3>
+                  <ul className="dash-lista">
+                    <li>
+                      <div className="dash-item sin-clic">
+                        <span className="dash-icono-venta"><Package size={17} aria-hidden="true" /></span>
+                        <span className="dash-item-texto">
+                          <div className="dash-item-titulo">Valor de venta</div>
+                          <div className="dash-item-sub">{datos.inventario.unidades} unidades · {datos.inventario.productos} productos</div>
+                        </span>
+                        <span className="dash-item-valor"><Contador valor={datos.inventario.valor_venta} formato={formatQ} /></span>
+                      </div>
+                    </li>
+                    <li>
+                      <div className="dash-item sin-clic">
+                        <span className="dash-icono-venta"><Banknote size={17} aria-hidden="true" /></span>
+                        <span className="dash-item-texto">
+                          <div className="dash-item-titulo">Costo real</div>
+                          <div className="dash-item-sub">Lo que costó lo que hay en bodega</div>
+                        </span>
+                        <span className="dash-item-valor"><Contador valor={datos.inventario.costo} formato={formatQ} /></span>
+                      </div>
+                    </li>
+                    <li>
+                      <div className="dash-item sin-clic">
+                        <span className="dash-icono-venta"><Wallet size={17} aria-hidden="true" /></span>
+                        <span className="dash-item-texto">
+                          <div className="dash-item-titulo">Ganancia potencial</div>
+                          <div className="dash-item-sub">Margen {datos.inventario.margen_pct}% si se vende todo</div>
+                        </span>
+                        <span className="dash-item-valor"><Contador valor={datos.inventario.ganancia_potencial} formato={formatQ} /></span>
+                      </div>
+                    </li>
+                  </ul>
+                  {datos.inventario.sin_costo.productos > 0 && (
+                    <div className="dash-aviso">
+                      <TriangleAlert size={16} aria-hidden="true" />
+                      <span>
+                        {datos.inventario.sin_costo.productos} {datos.inventario.sin_costo.productos === 1 ? 'producto' : 'productos'} ({datos.inventario.sin_costo.unidades} unidades) sin costo registrado.
+                        El costo real es mayor y la ganancia potencial real es menor. Completa su costo en Inventario, con Editar.
+                      </span>
+                    </div>
+                  )}
+                  <button className="dash-mas" onClick={() => onIr('inventario', '')}>Ver el inventario completo</button>
+                </div>
+              </div>
+
+              <div className="dash-panel" style={{ '--i': 11, marginBottom: '1rem' }}>
+                <div className="dash-panel-cabecera">
+                  <h3 style={{ margin: 0 }}><ChartColumn size={18} aria-hidden="true" /> Inventario por categoría</h3>
+                  <div className="dash-leyenda">
+                    <span><i style={{ background: '#d98a00' }} />Costo real</span>
+                    <span><i style={{ background: '#40916c' }} />Ganancia potencial</span>
+                    <span>La barra completa es el valor de venta</span>
+                  </div>
+                </div>
+                {datos.inventario.categorias.length === 0 ? (
+                  <VacioDash Icono={Package} texto="No hay productos con stock para mostrar" />
+                ) : (
+                  <ResponsiveContainer width="100%" height={Math.max(220, 60 + datos.inventario.categorias.length * 40)}>
+                    <BarChart data={datos.inventario.categorias} layout="vertical" margin={{ top: 4, right: 16, left: 8, bottom: 4 }}>
+                      <CartesianGrid strokeDasharray="3 3" stroke="#9fb2a7" strokeOpacity={0.25} horizontal={false} />
+                      <XAxis type="number" fontSize={12} tickLine={false} axisLine={false} tickFormatter={formatQCorto} />
+                      <YAxis type="category" dataKey="categoria" width={120} fontSize={12} tickLine={false} axisLine={false} />
+                      <Tooltip content={<TooltipInventario />} cursor={{ fill: 'rgba(64, 145, 108, 0.08)' }} />
+                      <Bar dataKey="costo" name="Costo real" stackId="inventario" fill="#d98a00" animationDuration={1000} />
+                      <Bar dataKey="ganancia_potencial" name="Ganancia potencial" stackId="inventario" fill="#40916c" radius={[0, 6, 6, 0]} animationDuration={1000} />
+                    </BarChart>
+                  </ResponsiveContainer>
+                )}
+              </div>
+            </>
+          )}
+
+          <div className="dash-rejilla-2">
+            {esAdmin && (
+              <div className="dash-panel" style={{ '--i': 6 }}>
+                <h3><Hourglass size={18} aria-hidden="true" /> Cotizaciones por vencer</h3>
+                {datos.cotizaciones.por_vencer.length === 0 ? (
+                  <VacioDash Icono={CircleCheck} texto="No hay cotizaciones por vencer en los próximos 3 días" />
+                ) : (
+                  <ul className="dash-lista">
+                    {datos.cotizaciones.por_vencer.map((c) => (
+                      <li key={c.id}>
+                        <button className="dash-item" onClick={() => onIr('cotizacion', c.id)}>
+                          <span className="dash-item-texto">
+                            <div className="dash-item-titulo">{c.numero} · {c.cliente_nombre || 'Sin nombre'}</div>
+                            <div className="dash-item-sub">{textoVence(c.vigencia_hasta, datos.fecha)}</div>
+                          </span>
+                          <span className="dash-item-valor">{formatQ(c.total)}</span>
+                        </button>
+                      </li>
+                    ))}
+                  </ul>
+                )}
+                <button className="dash-mas" onClick={() => onIr('cotizaciones')}>
+                  {datos.cotizaciones.vigentes} {datos.cotizaciones.vigentes === 1 ? 'cotización vigente' : 'cotizaciones vigentes'} · ver todas
+                </button>
+              </div>
+            )}
+
+            <div className="dash-panel" style={{ '--i': 7 }}>
+              <h3><Trophy size={18} aria-hidden="true" /> Más vendidos de la semana</h3>
+              {datos.top_semana.length === 0 ? (
+                <VacioDash Icono={Package} texto="Todavía no hay ventas en los últimos 7 días" />
+              ) : (
+                <ul className="dash-lista">
+                  {datos.top_semana.map((t, i) => (
+                    <li key={`${t.producto}-${t.marca}-${i}`}>
+                      <div className="dash-item sin-clic">
+                        <span className="dash-puesto">{i + 1}</span>
+                        <span className="dash-item-texto">
+                          <div className="dash-item-titulo">{t.producto}{t.marca ? ` · ${t.marca}` : ''}</div>
+                          <div className="dash-barra">
+                            <span style={{ '--ancho': `${Math.round((t.unidades / maxUnidades) * 100)}%` }} />
+                          </div>
+                        </span>
+                        <span className="dash-item-valor">
+                          {t.unidades} {t.unidades === 1 ? 'unidad' : 'unidades'}
+                          {esAdmin && <div className="dash-item-sub" style={{ textAlign: 'right' }}>{formatQ(t.total)}</div>}
+                        </span>
+                      </div>
+                    </li>
+                  ))}
+                </ul>
+              )}
+            </div>
+
+            {esAdmin && (
+              <div className="dash-panel" style={{ '--i': 8 }}>
+                <h3><Receipt size={18} aria-hidden="true" /> Últimas ventas</h3>
+                {datos.ultimas_ventas.length === 0 ? (
+                  <VacioDash Icono={ShoppingCart} texto="Todavía no hay ventas registradas" />
+                ) : (
+                  <ul className="dash-lista">
+                    {datos.ultimas_ventas.map((v) => (
+                      <li key={v.pedido_id}>
+                        <div className="dash-item sin-clic" style={{ opacity: v.estado === 'cancelado' ? 0.55 : 1 }}>
+                          <span className="dash-icono-venta">
+                            {v.metodo_pago === 'tarjeta' ? <CreditCard size={17} aria-hidden="true" /> : <Banknote size={17} aria-hidden="true" />}
+                          </span>
+                          <span className="dash-item-texto">
+                            <div className="dash-item-titulo">Pedido #{v.pedido_id}{v.cliente ? ` · ${v.cliente}` : ''}</div>
+                            <div className="dash-item-sub">{v.fecha_hora} · {v.vendedor}</div>
+                          </span>
+                          {v.estado === 'cancelado' ? (
+                            <span className="badge badge-gris">Cancelada</span>
+                          ) : (
+                            <span className="dash-item-valor">{formatQ(v.total)}</span>
+                          )}
+                        </div>
+                      </li>
+                    ))}
+                  </ul>
+                )}
+              </div>
+            )}
+          </div>
+        </>
+      )}
+    </div>
+  );
+};
+
 // Datos que salen en el encabezado de las cotizaciones impresas: cámbialos por los de tu tienda
 const DATOS_TIENDA = { nombre: 'Repuestos Motos', telefono: '', direccion: '' };
 
-const ETIQUETA_ESTADO_COT = {
-  vigente: '🟢 Vigente',
-  vencida: '🟠 Vencida',
-  convertida: '✅ Convertida en venta',
-  anulada: '⛔ Anulada',
+// Estados que se muestran como etiquetas de color con ícono (cotizaciones, compras y usuarios)
+const ESTADOS = {
+  vigente: { texto: 'Vigente', clase: 'badge-verde', Icono: CircleCheck },
+  vencida: { texto: 'Vencida', clase: 'badge-naranja', Icono: Hourglass },
+  convertida: { texto: 'Convertida en venta', clase: 'badge-azul', Icono: ShoppingCart },
+  anulada: { texto: 'Anulada', clase: 'badge-rojo', Icono: Ban },
+  registrada: { texto: 'Registrada', clase: 'badge-verde', Icono: CircleCheck },
+  activo: { texto: 'Activo', clase: 'badge-verde', Icono: CircleCheck },
+  inactivo: { texto: 'Inactivo', clase: 'badge-gris', Icono: Ban },
+};
+
+const EstadoBadge = ({ tipo }) => {
+  const e = ESTADOS[tipo];
+  if (!e) return <>{tipo}</>;
+  const { Icono } = e;
+  return (
+    <span className={`badge ${e.clase}`}>
+      <Icono size={13} aria-hidden="true" />
+      {e.texto}
+    </span>
+  );
 };
 
 const VISTAS_COTIZACION = ['cotizaciones', 'nuevaCotizacion', 'detalleCotizacion'];
@@ -211,7 +886,12 @@ function App() {
   const [reporteMasVendidos, setReporteMasVendidos] = useState(null);
   const [reporteStockBajo, setReporteStockBajo] = useState(null);
   const [reporteAbierto, setReporteAbierto] = useState(null);
-  const [ventasSemana, setVentasSemana] = useState([]);
+  // Dashboard
+  const [dashboard, setDashboard] = useState(null);
+  const [cargandoDash, setCargandoDash] = useState(false);
+  const [errorDash, setErrorDash] = useState('');
+  const [dashActualizado, setDashActualizado] = useState(null);
+  const [dashTick, setDashTick] = useState(0); // sube cada vez que se pulsa "Actualizar"
   const [reporteDetalleHoy, setReporteDetalleHoy] = useState(null);
   const [historialVentas, setHistorialVentas] = useState(null);
   const [carrito, setCarrito] = useState([]); // [{ producto_id, nombre, cantidad, precio }]
@@ -283,6 +963,17 @@ function App() {
     const limpia = limpiarCategoria(texto);
     const existente = productos.find((p) => (p.categoria || '').toLowerCase() === limpia.toLowerCase());
     return existente ? existente.categoria : limpia;
+  };
+
+  // Accesos del dashboard: llevan a la pantalla correspondiente
+  const irDesdeDashboard = (destino, extra) => {
+    if (destino === 'ventas') setVista('ventas');
+    else if (destino === 'nuevaCotizacion') { setMensajeCot(''); setVista('nuevaCotizacion'); }
+    else if (destino === 'cotizaciones') { setVista('cotizaciones'); cargarCotizaciones(); }
+    else if (destino === 'cotizacion') abrirCotizacion(extra);
+    else if (destino === 'compras') { setVista('compras'); cargarProveedores(); cargarHistorialCompras(); }
+    else if (destino === 'nuevoProducto') setVista('nuevoProducto');
+    else if (destino === 'inventario') { setBusquedaInventario(extra || ''); setCategoriaFiltro(''); setVista('inventario'); }
   };
 
   // Otros productos que se llaman igual (normalmente de otra marca)
@@ -1234,39 +1925,57 @@ function App() {
     }
   };
 
-  const cargarVentasSemana = async () => {
-    try {
-      const res = await fetch(`${API_URL}/reportes/ventas-semana`, {
-        headers: { Authorization: `Bearer ${token}` },
-      });
-      const data = await res.json();
-
-      if (!res.ok) {
-        manejarErrorAuth(res, data);
-        return;
-      }
-
-      // El backend manda la fecha como texto "2026-08-24" (ya en hora de Guatemala).
-      // La armamos a medianoche local para que se lea "24 ago" sin que la zona horaria la corra un día.
-      const formateado = data.map((d) => ({
-        fecha: new Date(`${d.fecha}T00:00:00`).toLocaleDateString('es-GT', { day: '2-digit', month: 'short' }),
-        total: Number(d.total),
-      }));
-      setVentasSemana(formateado);
-    } catch (error) {
-      console.error(error);
-    }
-  };
-
   // CAMBIO: los reportes financieros (ventas-hoy, stock-bajo, ventas-semana) son solo de admin en el backend.
   // Si el usuario logueado es vendedor, ni siquiera los pedimos - evita el 403 innecesario en cada login.
   useEffect(() => {
     if (token && esAdmin) {
       cargarVentasHoy();
       cargarStockBajo();
-      cargarVentasSemana();
     }
   }, [token, esAdmin]);
+
+  // Carga el dashboard al abrirlo, al pulsar "Actualizar" y cada minuto mientras está abierto.
+  // "cancelado" evita que una respuesta lenta pise a una más nueva si la persona cambia de pantalla.
+  useEffect(() => {
+    if (vista !== 'dashboard' || !token) return undefined;
+
+    let cancelado = false;
+    const cargar = async () => {
+      setCargandoDash(true);
+      try {
+        const res = await fetch(`${API_URL}/dashboard/resumen`, {
+          headers: { Authorization: `Bearer ${token}` },
+        });
+        if (res.status === 404) {
+          // El servidor respondió, pero no conoce /dashboard/resumen: el backend es una versión anterior
+          if (!cancelado) setErrorDash('El servidor no tiene todavía el dashboard nuevo. Actualiza el backend (index.js) con el server.js nuevo y reinícialo.');
+          return;
+        }
+        const data = await res.json();
+        if (cancelado) return;
+        if (!res.ok) {
+          setErrorDash(data.error || 'No se pudo cargar el dashboard');
+          if (res.status === 401) handleLogout();
+          return;
+        }
+        setErrorDash('');
+        setDashboard(data);
+        setDashActualizado(new Date());
+      } catch (error) {
+        console.error(error);
+        if (!cancelado) setErrorDash('No se pudo conectar con el servidor');
+      } finally {
+        if (!cancelado) setCargandoDash(false);
+      }
+    };
+
+    cargar();
+    const reloj = setInterval(cargar, 60000);
+    return () => {
+      cancelado = true;
+      clearInterval(reloj);
+    };
+  }, [vista, token, dashTick]);
 
   // Carga el reporte semanal/mensual al abrir la pantalla y cada vez que cambia el periodo.
   // "cancelado" evita que una respuesta lenta del periodo anterior pise a la del periodo actual.
@@ -1819,9 +2528,6 @@ function App() {
     );
   }
 
-  // Valores calculados para el dashboard, a partir de los datos que ya tenemos
-  const totalProductos = productos.length;
-  const valorInventario = productos.reduce((acumulado, p) => acumulado + p.precio * p.stock, 0);
 
   // Set() elimina duplicados: de "Frenos, Frenos, Motor" nos quedamos solo con "Frenos, Motor"
   const categorias = [...new Set(productos.map((p) => p.categoria))];
@@ -1889,28 +2595,34 @@ function App() {
 
   return (
     <div className={`app-shell ${temaOscuro ? 'oscuro' : ''}`}>
+      <style>{ESTILOS_APP}</style>
       <aside className="sidebar">
-        <h1>🏍️ Repuestos Motos</h1>
+        <h1 className="marca">
+          <span className="marca-icono"><Wrench size={18} aria-hidden="true" /></span>
+          <span>Repuestos Motos</span>
+        </h1>
         <nav>
           <button className={vista === 'dashboard' ? 'activo' : ''} onClick={() => setVista('dashboard')}>
-            📊 Dashboard
+            <LayoutDashboard size={18} aria-hidden="true" /> Dashboard
           </button>
+
+          <p className="nav-seccion">Operación</p>
           <button className={vista === 'ventas' ? 'activo' : ''} onClick={() => setVista('ventas')}>
-            🛒 Ventas
+            <ShoppingCart size={18} aria-hidden="true" /> Ventas
           </button>
           <button
             className={VISTAS_COTIZACION.includes(vista) ? 'activo' : ''}
             onClick={() => { setVista('cotizaciones'); cargarCotizaciones(); }}
           >
-            📝 Cotizaciones
+            <FileText size={18} aria-hidden="true" /> Cotizaciones
           </button>
           <button className={vista === 'inventario' ? 'activo' : ''} onClick={() => setVista('inventario')}>
-            📦 Inventario
+            <Package size={18} aria-hidden="true" /> Inventario
           </button>
-          {/* CAMBIO: "Nuevo producto" solo lo ve el admin */}
+          {/* "Nuevo producto" solo lo ve el admin */}
           {esAdmin && (
             <button className={vista === 'nuevoProducto' ? 'activo' : ''} onClick={() => setVista('nuevoProducto')}>
-              ➕ Nuevo producto
+              <PackagePlus size={18} aria-hidden="true" /> Nuevo producto
             </button>
           )}
           {/* Compras (facturas de proveedores): solo admin */}
@@ -1919,94 +2631,67 @@ function App() {
               className={vista === 'compras' ? 'activo' : ''}
               onClick={() => { setVista('compras'); cargarProveedores(); cargarHistorialCompras(); }}
             >
-              📥 Compras
+              <Truck size={18} aria-hidden="true" /> Compras
             </button>
           )}
+          <button className={vista === 'buscarModelo' ? 'activo' : ''} onClick={() => setVista('buscarModelo')}>
+            <Search size={18} aria-hidden="true" /> Buscar por modelo
+          </button>
+          <button className={vista === 'historial' ? 'activo' : ''} onClick={() => { setVista('historial'); cargarHistorialVentas(); }}>
+            <Receipt size={18} aria-hidden="true" /> Ventas recientes
+          </button>
+
+          <p className="nav-seccion">Análisis</p>
           <button className={vista === 'reportes' ? 'activo' : ''} onClick={() => setVista('reportes')}>
-            📈 Reportes
+            <ChartColumn size={18} aria-hidden="true" /> Reportes
           </button>
           {/* Reporte semanal y mensual con Excel: solo admin */}
           {esAdmin && (
             <button className={vista === 'periodo' ? 'activo' : ''} onClick={() => setVista('periodo')}>
-              📅 Semanal y mensual
+              <CalendarRange size={18} aria-hidden="true" /> Semanal y mensual
             </button>
           )}
-          <button className={vista === 'buscarModelo' ? 'activo' : ''} onClick={() => setVista('buscarModelo')}>
-            🏍️ Buscar por modelo
-          </button>
-          <button className={vista === 'historial' ? 'activo' : ''} onClick={() => { setVista('historial'); cargarHistorialVentas(); }}>
-            🧾 Ventas recientes
-          </button>
-          {/* CAMBIO: gestión de usuarios, solo admin */}
+
+          {/* Gestión de usuarios: solo admin */}
           {esAdmin && (
-            <button className={vista === 'usuarios' ? 'activo' : ''} onClick={() => { setVista('usuarios'); cargarUsuarios(); }}>
-              👤 Usuarios
-            </button>
+            <>
+              <p className="nav-seccion">Administración</p>
+              <button className={vista === 'usuarios' ? 'activo' : ''} onClick={() => { setVista('usuarios'); cargarUsuarios(); }}>
+                <Users size={18} aria-hidden="true" /> Usuarios
+              </button>
+            </>
           )}
         </nav>
-        <div style={{ marginTop: 'auto', padding: '1rem 1.25rem', display: 'flex', flexDirection: 'column', gap: '0.5rem' }}>
-          {/* CAMBIO: mostramos quién está logueado y con qué rol, útil para confirmar de un vistazo */}
-          <p style={{ fontSize: '0.8rem', color: '#888', margin: 0 }}>
-            {usuario?.nombre} ({usuario?.rol})
-          </p>
+        <div style={{ marginTop: 'auto', padding: '1rem 1.25rem', display: 'flex', flexDirection: 'column', gap: '0.6rem' }}>
+          <div className="usuario-chip">
+            <span className="usuario-avatar">{(usuario?.nombre || '?').trim().charAt(0).toUpperCase()}</span>
+            <span className="usuario-datos">
+              <strong>{usuario?.nombre}</strong>
+              <span>{usuario?.rol}</span>
+            </span>
+          </div>
           <button className="btn btn-secundario" onClick={() => setTemaOscuro(!temaOscuro)}>
-            {temaOscuro ? '☀️ Modo claro' : '🌙 Modo oscuro (probar)'}
+            {temaOscuro ? <Sun size={16} aria-hidden="true" /> : <Moon size={16} aria-hidden="true" />}
+            {temaOscuro ? 'Modo claro' : 'Modo oscuro'}
           </button>
-          <button className="btn btn-secundario" onClick={handleLogout}>Cerrar sesión</button>
+          <button className="btn btn-secundario" onClick={handleLogout}>
+            <LogOut size={16} aria-hidden="true" /> Cerrar sesión
+          </button>
         </div>
       </aside>
 
       <main className="main-content">
         {vista === 'dashboard' && (
-          <>
-            <div className="top-bar">
-              <h2>Dashboard</h2>
-            </div>
-            <div className="cards-grid">
-              <div className="card">
-                <div className="valor">{totalProductos}</div>
-                <div className="etiqueta">Productos</div>
-              </div>
-              <div className="card">
-                <div className="valor">{formatQ(valorInventario)}</div>
-                <div className="etiqueta">Valor del inventario</div>
-              </div>
-              {/* CAMBIO: estas dos tarjetas dependen de reportes solo-admin, así que se ocultan para vendedor */}
-              {esAdmin && (
-                <>
-                  <div className="card">
-                    <div className="valor">{reporteVentasHoy ? reporteVentasHoy.cantidad_ventas : '—'}</div>
-                    <div className="etiqueta">Ventas de hoy</div>
-                  </div>
-                  <div className={`card ${reporteStockBajo && reporteStockBajo.length > 0 ? 'alerta' : ''}`}>
-                    <div className="valor">{reporteStockBajo ? reporteStockBajo.length : '—'}</div>
-                    <div className="etiqueta">Productos con stock bajo</div>
-                  </div>
-                </>
-              )}
-            </div>
-            {mensajeVenta && <p>{mensajeVenta}</p>}
-
-            {/* CAMBIO: el gráfico de ventas de 7 días también es info financiera, solo admin */}
-            {esAdmin && (
-              <div className="card" style={{ borderLeftColor: 'var(--verde-medio)' }}>
-                <p className="etiqueta" style={{ marginBottom: '0.75rem' }}>Ventas de los últimos 7 días</p>
-                {ventasSemana.length === 0 ? (
-                  <p style={{ fontSize: '0.85rem', color: '#777' }}>Todavía no hay ventas suficientes para graficar.</p>
-                ) : (
-                  <ResponsiveContainer width="100%" height={220}>
-                    <LineChart data={ventasSemana}>
-                      <CartesianGrid strokeDasharray="3 3" stroke="#eee" />
-                      <XAxis dataKey="fecha" fontSize={12} />
-                      <YAxis fontSize={12} />
-                      <Tooltip formatter={(valor) => formatQ(valor)} />
-                      <Line type="monotone" dataKey="total" stroke="#40916C" strokeWidth={2} dot={{ r: 4 }} />
-                    </LineChart>
-                  </ResponsiveContainer>
-                )}
-              </div>
-            )}
-          </>
+          <PanelDashboard
+            datos={dashboard}
+            cargando={cargandoDash}
+            error={errorDash}
+            usuario={usuario}
+            esAdmin={esAdmin}
+            actualizado={dashActualizado}
+            onActualizar={() => setDashTick((n) => n + 1)}
+            onIr={irDesdeDashboard}
+          />
         )}
 
         {vista === 'ventas' && (
@@ -2125,9 +2810,15 @@ function App() {
             {createPortal(
               <aside className={`carrito-flotante${carritoAbierto ? ' abierto' : ''}${carritoMinimizado ? ' minimizado' : ''}`}>
                 <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '0.6rem', gap: '0.5rem' }}>
-                  <strong>🛒 Carrito ({carrito.length} {carrito.length === 1 ? 'producto' : 'productos'})</strong>
-                  <button className="btn btn-secundario solo-escritorio" onClick={() => { setCarritoAbierto(false); setCarritoMinimizado(true); }}>▾ Minimizar</button>
-                  <button className="btn btn-secundario solo-movil" onClick={() => setCarritoAbierto(false)}>✕ Cerrar</button>
+                  <strong style={{ display: 'inline-flex', alignItems: 'center', gap: '0.4rem' }}>
+                    <ShoppingCart size={17} aria-hidden="true" /> Carrito ({carrito.length} {carrito.length === 1 ? 'producto' : 'productos'})
+                  </strong>
+                  <button className="btn btn-secundario solo-escritorio" onClick={() => { setCarritoAbierto(false); setCarritoMinimizado(true); }}>
+                    <ChevronDown size={15} aria-hidden="true" /> Minimizar
+                  </button>
+                  <button className="btn btn-secundario solo-movil" onClick={() => setCarritoAbierto(false)}>
+                    <X size={15} aria-hidden="true" /> Cerrar
+                  </button>
                 </div>
 
                 {carrito.length === 0 ? (
@@ -2144,7 +2835,9 @@ function App() {
                                 {[item.marca, item.sku].filter(Boolean).join(' · ')}
                               </div>
                             </div>
-                            <button className="btn btn-peligro" onClick={() => quitarDelCarrito(item.producto_id)}>✕</button>
+                            <button className="btn btn-peligro" aria-label="Quitar del carrito" onClick={() => quitarDelCarrito(item.producto_id)}>
+                              <X size={14} aria-hidden="true" />
+                            </button>
                           </div>
                           <div style={{ display: 'flex', alignItems: 'center', gap: '0.5rem', margin: '0.3rem 0' }}>
                             <input
@@ -2267,7 +2960,7 @@ function App() {
                 className={`btn carrito-barra-movil${carritoMinimizado ? ' visible-escritorio' : ''}`}
                 onClick={() => { setCarritoMinimizado(false); setCarritoAbierto(true); }}
               >
-                🛒 {carrito.length} · {formatQ(totalCarrito)} — Ver carrito
+                <ShoppingCart size={16} aria-hidden="true" /> {carrito.length} · {formatQ(totalCarrito)} — Ver carrito
               </button>
             )}
           </>
@@ -2697,7 +3390,7 @@ function App() {
             {esAdmin && (
               <div className="reporte-bloque">
                 <button className="btn" onClick={() => toggleReporte('ventasHoy', cargarVentasHoy)}>
-                  {reporteAbierto === 'ventasHoy' ? '▾ Ventas de hoy' : '▸ Ventas de hoy'}
+                  {reporteAbierto === 'ventasHoy' ? <ChevronDown size={16} aria-hidden="true" /> : <ChevronRight size={16} aria-hidden="true" />} Ventas de hoy
                 </button>
                 {reporteAbierto === 'ventasHoy' && reporteVentasHoy && (
                   <>
@@ -2714,7 +3407,7 @@ function App() {
 
             <div className="reporte-bloque">
               <button className="btn" onClick={() => toggleReporte('masVendidos', cargarMasVendidos)}>
-                {reporteAbierto === 'masVendidos' ? '▾ Productos más vendidos' : '▸ Productos más vendidos'}
+                {reporteAbierto === 'masVendidos' ? <ChevronDown size={16} aria-hidden="true" /> : <ChevronRight size={16} aria-hidden="true" />} Productos más vendidos
               </button>
               {reporteAbierto === 'masVendidos' && reporteMasVendidos && (
                 <>
@@ -2747,11 +3440,11 @@ function App() {
             {esAdmin && (
               <div className="reporte-bloque">
                 <button className="btn" onClick={() => toggleReporte('stockBajo', cargarStockBajo)}>
-                  {reporteAbierto === 'stockBajo' ? '▾ Stock bajo' : '▸ Stock bajo'}
+                  {reporteAbierto === 'stockBajo' ? <ChevronDown size={16} aria-hidden="true" /> : <ChevronRight size={16} aria-hidden="true" />} Stock bajo
                 </button>
                 {reporteAbierto === 'stockBajo' && reporteStockBajo && (
                   reporteStockBajo.length === 0 ? (
-                    <p>Todo el stock está en niveles normales ✅</p>
+                    <p style={{ display: 'flex', alignItems: 'center', gap: '0.4rem' }}><CircleCheck size={16} aria-hidden="true" /> Todo el stock está en niveles normales</p>
                   ) : (
                     <>
                       <table className="tabla-productos">
@@ -2785,7 +3478,7 @@ function App() {
             {esAdmin && (
               <div className="reporte-bloque">
                 <button className="btn" onClick={() => toggleReporte('detalleHoy', cargarDetalleHoy)}>
-                  {reporteAbierto === 'detalleHoy' ? '▾ Detalle de ventas de hoy' : '▸ Detalle de ventas de hoy'}
+                  {reporteAbierto === 'detalleHoy' ? <ChevronDown size={16} aria-hidden="true" /> : <ChevronRight size={16} aria-hidden="true" />} Detalle de ventas de hoy
                 </button>
                 {reporteAbierto === 'detalleHoy' && reporteDetalleHoy && (
                   reporteDetalleHoy.length === 0 ? (
@@ -2839,7 +3532,7 @@ function App() {
 
             <div style={{ display: 'flex', gap: '0.5rem', flexWrap: 'wrap', alignItems: 'center', marginBottom: '1rem' }}>
               <button className="btn" onClick={() => { setMensajeCot(''); setVista('nuevaCotizacion'); }}>
-                ➕ Nueva cotización
+                <Plus size={16} aria-hidden="true" /> Nueva cotización
               </button>
               <input
                 placeholder="Buscar por cliente o número (COT-0001)..."
@@ -2889,7 +3582,7 @@ function App() {
                       <td>{fechaCorta(c.vigencia_hasta)}</td>
                       <td>{formatQ(c.total)}</td>
                       {esAdmin && <td>{c.vendedor}</td>}
-                      <td>{ETIQUETA_ESTADO_COT[c.estado] || c.estado}</td>
+                      <td><EstadoBadge tipo={c.estado} /></td>
                       <td>
                         <button className="btn btn-secundario" onClick={() => abrirCotizacion(c.id)}>Ver</button>
                       </td>
@@ -2994,7 +3687,9 @@ function App() {
                         </td>
                         <td>{formatQ((Number(it.cantidad) || 0) * (Number(it.precio) || 0))}</td>
                         <td>
-                          <button className="btn btn-peligro" onClick={() => quitarItemCot(it.producto_id)}>✕</button>
+                          <button className="btn btn-peligro" aria-label="Quitar" onClick={() => quitarItemCot(it.producto_id)}>
+                            <X size={14} aria-hidden="true" />
+                          </button>
                         </td>
                       </tr>
                     ))}
@@ -3037,9 +3732,11 @@ function App() {
 
             <div className="no-imprimir" style={{ display: 'flex', gap: '0.5rem', flexWrap: 'wrap', alignItems: 'center', marginBottom: '0.75rem' }}>
               <button className="btn btn-secundario" onClick={() => { setVista('cotizaciones'); cargarCotizaciones(); }}>
-                ◀ Volver
+                <ArrowLeft size={16} aria-hidden="true" /> Volver
               </button>
-              <button className="btn" onClick={() => window.print()}>🖨 Imprimir / guardar PDF</button>
+              <button className="btn" onClick={() => window.print()}>
+                <Printer size={16} aria-hidden="true" /> Imprimir / guardar PDF
+              </button>
               {cotizacionActual.estado === 'vigente' && (
                 <>
                   <select
@@ -3051,15 +3748,15 @@ function App() {
                     <option value="tarjeta">Tarjeta</option>
                   </select>
                   <button className="btn" onClick={() => handleConvertirCotizacion(cotizacionActual)}>
-                    ✅ Convertir en venta
+                    <CircleCheck size={16} aria-hidden="true" /> Convertir en venta
                   </button>
                 </>
               )}
               {cotizacionActual.estado === 'vencida' && (
-                <button className="btn" onClick={() => handleRenovarCotizacion(cotizacionActual)}>🔄 Renovar 8 días</button>
+                <button className="btn" onClick={() => handleRenovarCotizacion(cotizacionActual)}><RefreshCw size={16} aria-hidden="true" /> Renovar 8 días</button>
               )}
               {(cotizacionActual.estado === 'vigente' || cotizacionActual.estado === 'vencida') && (
-                <button className="btn btn-peligro" onClick={() => handleAnularCotizacion(cotizacionActual)}>⛔ Anular</button>
+                <button className="btn btn-peligro" onClick={() => handleAnularCotizacion(cotizacionActual)}><Ban size={16} aria-hidden="true" /> Anular</button>
               )}
             </div>
 
@@ -3155,11 +3852,11 @@ function App() {
                 Mensual
               </button>
               <button className="btn btn-secundario" onClick={() => setPeriodoRef(moverPeriodo(periodoTipo, periodoRef, -1))}>
-                ◀ Anterior
+                <ChevronLeft size={16} aria-hidden="true" /> Anterior
               </button>
               <strong>{etiquetaPeriodo(periodoTipo, periodoDesde, periodoHasta)}</strong>
               <button className="btn btn-secundario" onClick={() => setPeriodoRef(moverPeriodo(periodoTipo, periodoRef, 1))}>
-                Siguiente ▶
+                Siguiente <ChevronRight size={16} aria-hidden="true" />
               </button>
               <input
                 type="date"
@@ -3171,7 +3868,7 @@ function App() {
               />
               <button className="btn btn-secundario" onClick={() => setPeriodoRef(hoyLocal())}>Hoy</button>
               <button className="btn" onClick={descargarExcelPeriodo} disabled={descargandoExcel}>
-                {descargandoExcel ? 'Generando...' : '⬇ Descargar Excel'}
+                {descargandoExcel ? 'Generando...' : (<><Download size={16} aria-hidden="true" /> Descargar Excel</>)}
               </button>
             </div>
             <p style={{ fontSize: '0.8rem', color: '#777', marginTop: 0 }}>
@@ -3657,7 +4354,9 @@ function App() {
                         </td>
                         <td>{formatQ((Number(it.cantidad) || 0) * (Number(it.costo_unitario) || 0))}</td>
                         <td>
-                          <button className="btn btn-peligro" onClick={() => quitarItemCompra(it.producto_id)}>✕</button>
+                          <button className="btn btn-peligro" aria-label="Quitar" onClick={() => quitarItemCompra(it.producto_id)}>
+                            <X size={14} aria-hidden="true" />
+                          </button>
                         </td>
                       </tr>
                     ))}
@@ -3697,7 +4396,7 @@ function App() {
                       <td>{c.proveedor || '—'}</td>
                       <td>{formatQ(c.total)}</td>
                       <td>{c.registrado_por || '—'}</td>
-                      <td>{c.estado === 'anulada' ? '⛔ Anulada' : '✅ Registrada'}</td>
+                      <td><EstadoBadge tipo={c.estado === 'anulada' ? 'anulada' : 'registrada'} /></td>
                       <td>
                         {c.estado !== 'anulada' && (
                           <button className="btn btn-peligro" onClick={() => handleAnularCompra(c)}>Anular</button>
@@ -3805,7 +4504,7 @@ function App() {
                         <td>{u.nombre}</td>
                         <td>{u.email}</td>
                         <td>{u.rol}</td>
-                        <td>{u.activo ? '✅ Activo' : '⛔ Inactivo'}</td>
+                        <td><EstadoBadge tipo={u.activo ? 'activo' : 'inactivo'} /></td>
                         <td>
                           <div style={{ display: 'flex', gap: '0.4rem' }}>
                             <input
